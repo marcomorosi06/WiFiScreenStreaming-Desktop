@@ -1,0 +1,141 @@
+/*
+ * Copyright (c) 2026 Marco Morosi
+ *
+ * Licensed under the EUPL, Version 1.2 or - as soon they will be approved by
+ * the European Commission - subsequent versions of the EUPL (the "Licence");
+ * You may not use this work except in compliance with the Licence.
+ * You may obtain a copy of the Licence at:
+ *
+ * https://joinup.ec.europa.eu/software/page/eupl
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the Licence is distributed on an "AS IS" basis,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the Licence for the specific language governing permissions and
+ * limitations under the Licence.
+ */
+import java.awt.BorderLayout
+import java.awt.Color
+import java.awt.Dimension
+import java.awt.FlowLayout
+import java.awt.Font
+import java.awt.GraphicsEnvironment
+import java.awt.Image
+import java.awt.RenderingHints
+import java.awt.image.BufferedImage
+import javax.swing.BorderFactory
+import javax.swing.JButton
+import javax.swing.JLabel
+import javax.swing.JPanel
+import javax.swing.JWindow
+import javax.swing.SwingUtilities
+
+/*
+ * Module: ui/indicator
+ *
+ * Says, where the person can always see it, that this screen is being
+ * watched or controlled and by whom, with a way to stop it at once. A
+ * paired device gets in without a question, so this is how the person
+ * knows.
+ *  - Windows and macOS: a small window that stays above all the others in
+ *    a corner of the screen, and the tray icon changes.
+ *  - Linux (Wayland): a window cannot place itself above the others there.
+ *    The desktop itself shows that the screen is shared, because the
+ *    picture only flows while a session runs, and a desktop notification
+ *    says who; it is marked transient, so the desktop does not keep it in
+ *    its history.
+ * Nothing is kept: the badge goes away with the session.
+ */
+class SessionBadge(private val onStop: () -> Unit) {
+
+    private var window: JWindow? = null
+    private var label: JLabel? = null
+    private var notification = 0
+
+    /** Shows who is watching, and whether they control this PC. Call on the Swing thread. */
+    fun show(who: String, controlled: Boolean) {
+        val text = if (controlled) "$who controls this PC" else "$who is watching this screen"
+        if (LinuxDesktop.isLinux) {
+            notification = runCatching {
+                if (WaylandNative.load()) WaylandNative.nativeNotify("WiFi Screen Streaming", text, notification) else 0
+            }.getOrDefault(0)
+            return
+        }
+        if (GraphicsEnvironment.isHeadless()) return
+        val shown = label
+        if (shown != null) {
+            shown.text = text
+            window?.pack()
+            place()
+            return
+        }
+        val made = JWindow()
+        made.isAlwaysOnTop = true
+        made.focusableWindowState = false
+        val panel = JPanel(BorderLayout(8, 0))
+        panel.background = Color(0xB7, 0x1C, 0x1C)
+        panel.border = BorderFactory.createEmptyBorder(6, 12, 6, 6)
+        val title = JLabel(text)
+        title.foreground = Color.WHITE
+        title.font = title.font.deriveFont(Font.BOLD)
+        val stop = JButton("Stop")
+        stop.isFocusable = false
+        stop.addActionListener { onStop() }
+        val right = JPanel(FlowLayout(FlowLayout.RIGHT, 0, 0))
+        right.isOpaque = false
+        right.add(stop)
+        panel.add(title, BorderLayout.CENTER)
+        panel.add(right, BorderLayout.EAST)
+        made.contentPane.add(panel)
+        made.pack()
+        made.minimumSize = Dimension(260, made.height)
+        window = made
+        label = title
+        place()
+        made.isVisible = true
+    }
+
+    /** Top centre of the main screen, below anything the system keeps there. */
+    private fun place() {
+        val made = window ?: return
+        val config = made.graphicsConfiguration ?: return
+        val bounds = config.bounds
+        val insets = runCatching { java.awt.Toolkit.getDefaultToolkit().getScreenInsets(config) }.getOrNull()
+        val top = bounds.y + (insets?.top ?: 0) + 8
+        made.setLocation(bounds.x + (bounds.width - made.width) / 2, top)
+    }
+
+    fun hide() {
+        if (LinuxDesktop.isLinux) {
+            val id = notification
+            notification = 0
+            if (id != 0) runCatching { WaylandNative.nativeCloseNotification(id) }
+            return
+        }
+        window?.isVisible = false
+        window?.dispose()
+        window = null
+        label = null
+    }
+
+    companion object {
+        /** The program icon with a red dot: the tray says a session is running. */
+        fun badged(images: List<Image>): List<Image> = images.map { source ->
+            val w = source.getWidth(null).coerceAtLeast(16)
+            val h = source.getHeight(null).coerceAtLeast(16)
+            val out = BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB)
+            val g = out.createGraphics()
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            g.drawImage(source, 0, 0, null)
+            val d = (w * 0.45).toInt().coerceAtLeast(6)
+            g.color = Color.WHITE
+            g.fillOval(w - d - 1, h - d - 1, d + 1, d + 1)
+            g.color = Color(0xD3, 0x2F, 0x2F)
+            g.fillOval(w - d, h - d, d - 1, d - 1)
+            g.dispose()
+            out
+        }
+
+        fun onSwing(block: () -> Unit) = if (SwingUtilities.isEventDispatchThread()) block() else SwingUtilities.invokeLater(block)
+    }
+}

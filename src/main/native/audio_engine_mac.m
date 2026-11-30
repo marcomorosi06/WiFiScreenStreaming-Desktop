@@ -1,7 +1,7 @@
 /*
  * Copyright (c) 2026 Marco Morosi
  *
- * Licensed under the EUPL, Version 1.2 or – as soon they will be approved by
+ * Licensed under the EUPL, Version 1.2 or - as soon they will be approved by
  * the European Commission - subsequent versions of the EUPL (the "Licence");
  * You may not use this work except in compliance with the Licence.
  * You may obtain a copy of the Licence at:
@@ -13,499 +13,333 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the Licence for the specific language governing permissions and
  * limitations under the Licence.
+ */
+
+/*
+ * Module: native/audio_engine (macOS)
  *
- * --------------------------------------------------------------------------
- * audio_engine_mac.m
+ * What this Mac plays, through ScreenCaptureKit (macOS 12.3 and later): no
+ * virtual driver. The sound of this program itself is excluded, so the
+ * receiver's own sound never loops back.
  *
- * macOS implementation of the audio capture engine for WiFi Audio Streaming.
- * Uses ScreenCaptureKit (available from macOS 12.3+) to capture system audio
- * without installing virtual drivers like BlackHole.
+ *   SCStream -> one serial queue -> ring buffer -> mac_engine_read()
  *
- * ScreenCaptureKit is not available as a pure C API: it requires Objective-C
- * (or Swift). This .m file is compiled with clang as Objective-C and linked
- * together with audio_engine.c into the same shared library.
- *
- * Data Flow:
- * SCStream -> delegate callback -> lock-free ring buffer -> mac_engine_read()
- *
- * Compatibility:
- * - macOS 13+ (Ventura): Stable ScreenCaptureKit
- * - macOS 12.3+: ScreenCaptureKit available but API slightly different
- * - macOS < 12.3: fallback to CoreAudio aggregate device (BlackHole only)
+ * The ring is a static buffer: a callback still running while the capture
+ * stops can never write into freed memory. It is wiped when the capture
+ * stops, and so is every temporary buffer. Nothing is printed unless
+ * debugging was asked for (ae_debug_on in audio_engine.c).
  */
 
 #import <Foundation/Foundation.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreAudio/CoreAudio.h>
-#import <AudioToolbox/AudioServices.h>
 #include <jni.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <pthread.h>
+#include <stdarg.h>
+#include <time.h>
 
-/* ─────────────────────────────────────────────────────────────────────────────
- * Ring buffer for lock-free transfer between the callback and the reader thread.
- * Capacity = 4 seconds of 48kHz stereo int16 audio = 4 * 48000 * 2 * 2 = 768 KB
- * ───────────────────────────────────────────────────────────────────────────*/
+extern int ae_debug_on(void);
 
-#define RING_CAPACITY (1 << 20)   /* 1 MB, a power of two for the mask */
-#define RING_MASK     (RING_CAPACITY - 1)
+/* ------------------------------------------------------------------------
+ * Ring buffer: one writer (the serial queue), one reader (mac_engine_read)
+ * --------------------------------------------------------------------- */
 
-typedef struct {
-    int16_t  buf[RING_CAPACITY / sizeof(int16_t)];
-    volatile uint64_t write_pos;
-    volatile uint64_t read_pos;
-} RingBuffer;
+#define RING_SHORTS (1u << 19)  /* about 5 s of 48 kHz stereo */
+#define RING_MASK (RING_SHORTS - 1u)
 
-static RingBuffer *g_ring = NULL;
+static int16_t g_ring[RING_SHORTS];
+static uint64_t g_write_pos = 0;
+static uint64_t g_read_pos = 0;
+static int g_accepting = 0;  /* atomic: the callback drops everything while 0 */
 
-static void ring_write(const int16_t *src, size_t n_shorts) {
-    if (!g_ring) return;
-    size_t cap_shorts = RING_CAPACITY / sizeof(int16_t);
-    uint64_t wp = g_ring->write_pos;
-    for (size_t i = 0; i < n_shorts; i++) {
-        g_ring->buf[(wp + i) & (cap_shorts - 1)] = src[i];
-    }
-    __atomic_store_n(&g_ring->write_pos, wp + n_shorts, __ATOMIC_RELEASE);
+static void wipe(void *p, size_t n) {
+    if (p == NULL || n == 0) return;
+    volatile unsigned char *b = (volatile unsigned char *) p;
+    while (n--) *b++ = 0;
 }
 
-static int ring_read(int16_t *dst, size_t n_shorts) {
-    if (!g_ring) return 0;
-    uint64_t rp = g_ring->read_pos;
-    uint64_t wp = __atomic_load_n(&g_ring->write_pos, __ATOMIC_ACQUIRE);
+static void ring_write(const int16_t *src, size_t n) {
+    uint64_t wp = __atomic_load_n(&g_write_pos, __ATOMIC_RELAXED);
+    for (size_t i = 0; i < n; i++) g_ring[(wp + i) & RING_MASK] = src[i];
+    __atomic_store_n(&g_write_pos, wp + n, __ATOMIC_RELEASE);
+}
+
+/* Copies n samples when that many are there. Far behind, it jumps close to live. */
+static int ring_read(int16_t *dst, size_t n) {
+    uint64_t rp = __atomic_load_n(&g_read_pos, __ATOMIC_RELAXED);
+    uint64_t wp = __atomic_load_n(&g_write_pos, __ATOMIC_ACQUIRE);
     uint64_t available = wp - rp;
-    if (available < n_shorts) return 0;
-
-    size_t cap_shorts = RING_CAPACITY / sizeof(int16_t);
-    uint64_t max_latency = (uint64_t)n_shorts * 10;
-    if (available > max_latency) {
-        rp = wp - (uint64_t)n_shorts * 2;
-    }
-
-    for (size_t i = 0; i < n_shorts; i++) {
-        dst[i] = g_ring->buf[(rp + i) & (cap_shorts - 1)];
-    }
-    __atomic_store_n(&g_ring->read_pos, rp + n_shorts, __ATOMIC_RELEASE);
+    if (available < n) return 0;
+    if (available > (uint64_t) n * 10u || available > RING_SHORTS) rp = wp - (uint64_t) n * 2u;
+    for (size_t i = 0; i < n; i++) dst[i] = g_ring[(rp + i) & RING_MASK];
+    __atomic_store_n(&g_read_pos, rp + n, __ATOMIC_RELEASE);
     return 1;
 }
 
-static void ring_reset(void) {
-    if (!g_ring) return;
-    uint64_t wp = __atomic_load_n(&g_ring->write_pos, __ATOMIC_ACQUIRE);
-    __atomic_store_n(&g_ring->read_pos, wp, __ATOMIC_RELEASE);
+static void ring_clear(void) {
+    wipe(g_ring, sizeof(g_ring));
+    __atomic_store_n(&g_read_pos, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_write_pos, 0, __ATOMIC_RELEASE);
 }
 
-/* ─────────────────────────────────────────────────────────────────────────────
- * macOS global state
- * ───────────────────────────────────────────────────────────────────────────*/
+/* ------------------------------------------------------------------------
+ * State
+ * --------------------------------------------------------------------- */
 
-static char       g_mac_error[512]  = {0};
-static int        g_mac_initialized = 0;
-static int        g_mac_channels    = 2;
-static int        g_mac_sample_rate = 48000;
-
-/* SCStream and delegate are ObjC objects — kept as void pointers to avoid
- * including ScreenCaptureKit.h in the main C file. */
-static __strong id g_stream   = nil;
+static char g_mac_error[512] = {0};
+static int g_mac_initialized = 0;
+static __strong id g_stream = nil;
 static __strong id g_delegate = nil;
-
-/* Semaphore to wait for SCShareableContent to be available (async API) */
-static dispatch_semaphore_t g_sema = NULL;
-static int g_sema_result = 0;
+static dispatch_queue_t g_queue = NULL;
+static int g_generation = 0;  /* atomic: a start that was given up on never starts later */
 
 static void mac_set_error(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(g_mac_error, sizeof(g_mac_error), fmt, ap);
     va_end(ap);
-    fprintf(stderr, "[AudioEngine/macOS] %s\n", g_mac_error);
+    if (ae_debug_on()) fprintf(stderr, "[AudioEngine] %s\n", g_mac_error);
 }
 
-/* ─────────────────────────────────────────────────────────────────────────────
- * SCStream delegate
- * ───────────────────────────────────────────────────────────────────────────*/
+static int16_t to_s16(float f) {
+    int32_t v = (int32_t) (f * 32768.0f);
+    if (v > 32767) v = 32767;
+    if (v < -32768) v = -32768;
+    return (int16_t) v;
+}
+
+/* ------------------------------------------------------------------------
+ * The stream's output
+ * --------------------------------------------------------------------- */
 
 API_AVAILABLE(macos(12.3))
-@interface WFASStreamDelegate : NSObject <SCStreamOutput, SCStreamDelegate>
-@property (nonatomic, assign) int targetChannels;
-@property (nonatomic, assign) int targetSampleRate;
+@interface WfssSoundOutput : NSObject <SCStreamOutput, SCStreamDelegate>
 @end
 
-@implementation WFASStreamDelegate
+@implementation WfssSoundOutput
 
-- (void)stream:(SCStream *)stream
-didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
-        ofType:(SCStreamOutputType)type {
-
+- (void)stream:(SCStream *)stream didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer ofType:(SCStreamOutputType)type {
+    (void) stream;
     if (type != SCStreamOutputTypeAudio) return;
+    if (!__atomic_load_n(&g_accepting, __ATOMIC_ACQUIRE)) return;
     if (!CMSampleBufferIsValid(sampleBuffer)) return;
 
     CMFormatDescriptionRef desc = CMSampleBufferGetFormatDescription(sampleBuffer);
-    const AudioStreamBasicDescription *asbd =
-            CMAudioFormatDescriptionGetStreamBasicDescription(desc);
-    if (!asbd) return;
+    const AudioStreamBasicDescription *asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc);
+    if (asbd == NULL || asbd->mBytesPerFrame == 0) return;
 
-    CMBlockBufferRef blockBuf = CMSampleBufferGetDataBuffer(sampleBuffer);
-    if (!blockBuf) return;
+    int src_ch = (int) asbd->mChannelsPerFrame;
+    if (src_ch <= 0) return;
+    int is_float = (asbd->mFormatFlags & kAudioFormatFlagIsFloat) != 0;
+    int is_packed = (asbd->mFormatFlags & kAudioFormatFlagIsPacked) != 0;
+    int non_interleaved = (asbd->mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0;
 
-    size_t total_bytes = 0;
-    char  *dataPtr     = NULL;
-    OSStatus st = CMBlockBufferGetDataPointer(blockBuf, 0, NULL, &total_bytes, &dataPtr);
-    if (st != kCMBlockBufferNoErr || !dataPtr || total_bytes == 0) return;
+    CMItemCount frames = CMSampleBufferGetNumSamples(sampleBuffer);
+    if (frames <= 0 || frames > 192000) return;
+    size_t n_frames = (size_t) frames;
+    size_t tmp_bytes = n_frames * 2 * sizeof(int16_t);
+    int16_t *tmp = (int16_t *) calloc(n_frames * 2, sizeof(int16_t));
+    if (tmp == NULL) return;
 
-    /*
-     * ScreenCaptureKit delivers Float32 PCM interleaved or non-interleaved
-     * depending on the macOS version. The actual format is described
-     * in the sample buffer ASBD.
-     *
-     * Everything is converted to interleaved stereo int16 for the ring buffer.
-     */
-
-    int src_ch      = (int)asbd->mChannelsPerFrame;
-    int is_float    = (asbd->mFormatFlags & kAudioFormatFlagIsFloat) != 0;
-    int is_packed   = (asbd->mFormatFlags & kAudioFormatFlagIsPacked) != 0;
-    int is_non_int  = (asbd->mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0;
-
-    uint32_t bytes_per_frame = asbd->mBytesPerFrame;
-    uint32_t bits_per_ch     = asbd->mBitsPerChannel;
-    double   src_sr          = asbd->mSampleRate;
-
-    static int s_logged_fmt = 0;
-    if (!s_logged_fmt) {
-        fprintf(stderr,
-                "[AudioEngine/macOS] ASBD: sr=%.0f ch=%d bpc=%u bpf=%u flags=0x%x float=%d packed=%d non_int=%d\n",
-                src_sr, src_ch, bits_per_ch, bytes_per_frame,
-                asbd->mFormatFlags, is_float, is_packed, is_non_int);
-        s_logged_fmt = 1;
-    }
-
-    if ((int)src_sr != g_mac_sample_rate && (int)src_sr != 0) {
-        static int s_warned_sr = 0;
-        if (!s_warned_sr) {
-            fprintf(stderr,
-                    "[AudioEngine/macOS] WARNING: source sample rate %.0f != requested %d. "
-                    "Audio will sound wrong (chipmunk/slow).\n",
-                    src_sr, g_mac_sample_rate);
-            s_warned_sr = 1;
+    if (non_interleaved && is_float) {
+        /* One buffer per channel. */
+        size_t list_size = 0;
+        CMBlockBufferRef retained = NULL;
+        OSStatus st = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer, &list_size, NULL, 0, kCFAllocatorDefault, kCFAllocatorDefault,
+            kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, NULL);
+        AudioBufferList *list = (st == noErr && list_size > 0) ? (AudioBufferList *) calloc(1, list_size) : NULL;
+        if (list != NULL) {
+            st = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+                sampleBuffer, &list_size, list, list_size, kCFAllocatorDefault, kCFAllocatorDefault,
+                kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment, &retained);
         }
-    }
-
-    if (bytes_per_frame == 0) return;
-
-    size_t num_frames;
-    if (is_non_int) {
-        num_frames = total_bytes / bytes_per_frame / (src_ch > 0 ? src_ch : 1);
-    } else {
-        num_frames = total_bytes / bytes_per_frame;
-    }
-    if (num_frames == 0) return;
-
-    int16_t *tmp = (int16_t *)malloc(num_frames * 2 * sizeof(int16_t));
-    if (!tmp) return;
-
-    if (is_float && !is_non_int) {
-        float *fp = (float *)dataPtr;
-        for (size_t f = 0; f < num_frames; f++) {
-            float l = fp[f * src_ch];
-            float r = (src_ch >= 2) ? fp[f * src_ch + 1] : l;
-            int32_t li = (int32_t)(l * 32768.0f);
-            int32_t ri = (int32_t)(r * 32768.0f);
-            if (li >  32767) li =  32767; if (li < -32768) li = -32768;
-            if (ri >  32767) ri =  32767; if (ri < -32768) ri = -32768;
-            tmp[f * 2]     = (int16_t)li;
-            tmp[f * 2 + 1] = (int16_t)ri;
-        }
-    } else if (!is_float && is_packed) {
-        /* PCM 16-bit packed interleaved */
-        int16_t *sp = (int16_t *)dataPtr;
-        for (size_t f = 0; f < num_frames; f++) {
-            tmp[f * 2]     = sp[f * src_ch];
-            tmp[f * 2 + 1] = (src_ch >= 2) ? sp[f * src_ch + 1] : sp[f * src_ch];
-        }
-    } else if (is_float && is_non_int) {
-        AudioBufferList *abl = NULL;
-        CMBlockBufferRef bbRetained = NULL;
-        size_t ablSize = 0;
-
-        st = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-                sampleBuffer,
-                &ablSize,
-                NULL, 0,
-                kCFAllocatorDefault, kCFAllocatorDefault,
-                kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
-                &bbRetained);
-
-        if (st == kCMBlockBufferNoErr) {
-            abl = (AudioBufferList *)malloc(ablSize);
-            st  = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
-                    sampleBuffer,
-                    &ablSize,
-                    abl, ablSize,
-                    kCFAllocatorDefault, kCFAllocatorDefault,
-                    kCMSampleBufferFlag_AudioBufferList_Assure16ByteAlignment,
-                    &bbRetained);
-        }
-
-        if (st == kCMBlockBufferNoErr && abl && abl->mNumberBuffers >= 1) {
-            float *ch0 = (float *)abl->mBuffers[0].mData;
-            float *ch1 = (abl->mNumberBuffers >= 2)
-                    ? (float *)abl->mBuffers[1].mData
-                    : ch0;
-            size_t frames_abl = abl->mBuffers[0].mDataByteSize / sizeof(float);
-            if (frames_abl < num_frames) num_frames = frames_abl;
-            for (size_t f = 0; f < num_frames; f++) {
-                int32_t li = (int32_t)(ch0[f] * 32768.0f);
-                int32_t ri = (int32_t)(ch1[f] * 32768.0f);
-                if (li >  32767) li =  32767; if (li < -32768) li = -32768;
-                if (ri >  32767) ri =  32767; if (ri < -32768) ri = -32768;
-                tmp[f * 2]     = (int16_t)li;
-                tmp[f * 2 + 1] = (int16_t)ri;
+        if (list != NULL && st == noErr && list->mNumberBuffers >= 1 && list->mBuffers[0].mData != NULL) {
+            const float *ch0 = (const float *) list->mBuffers[0].mData;
+            const float *ch1 = (list->mNumberBuffers >= 2 && list->mBuffers[1].mData != NULL)
+                ? (const float *) list->mBuffers[1].mData : ch0;
+            size_t have0 = list->mBuffers[0].mDataByteSize / sizeof(float);
+            size_t have1 = (ch1 == ch0) ? have0 : list->mBuffers[1].mDataByteSize / sizeof(float);
+            size_t have = have0 < have1 ? have0 : have1;
+            if (have < n_frames) n_frames = have;
+            for (size_t f = 0; f < n_frames; f++) {
+                tmp[f * 2] = to_s16(ch0[f]);
+                tmp[f * 2 + 1] = to_s16(ch1[f]);
             }
         } else {
-            num_frames = 0;
+            n_frames = 0;
         }
-        if (abl) free(abl);
-        if (bbRetained) CFRelease(bbRetained);
+        if (list != NULL) free(list);
+        if (retained != NULL) CFRelease(retained);
     } else {
-        memset(tmp, 0, num_frames * 2 * sizeof(int16_t));
+        /* Interleaved: one block of bytes. */
+        CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sampleBuffer);
+        size_t total = 0;
+        char *data = NULL;
+        if (block == NULL || CMBlockBufferGetDataPointer(block, 0, NULL, &total, &data) != kCMBlockBufferNoErr || data == NULL) {
+            n_frames = 0;
+        } else {
+            size_t have = total / asbd->mBytesPerFrame;
+            if (have < n_frames) n_frames = have;
+            if (is_float) {
+                const float *fp = (const float *) data;
+                for (size_t f = 0; f < n_frames; f++) {
+                    float l = fp[f * src_ch];
+                    tmp[f * 2] = to_s16(l);
+                    tmp[f * 2 + 1] = to_s16(src_ch >= 2 ? fp[f * src_ch + 1] : l);
+                }
+            } else if (is_packed && asbd->mBitsPerChannel == 16) {
+                const int16_t *sp = (const int16_t *) data;
+                for (size_t f = 0; f < n_frames; f++) {
+                    tmp[f * 2] = sp[f * src_ch];
+                    tmp[f * 2 + 1] = src_ch >= 2 ? sp[f * src_ch + 1] : sp[f * src_ch];
+                }
+            } else {
+                n_frames = 0;  /* a format ScreenCaptureKit does not use: dropped */
+            }
+        }
     }
 
-    if (num_frames > 0) ring_write(tmp, num_frames * 2);
+    if (n_frames > 0 && __atomic_load_n(&g_accepting, __ATOMIC_ACQUIRE)) ring_write(tmp, n_frames * 2);
+    wipe(tmp, tmp_bytes);
     free(tmp);
 }
 
 - (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
-    if (error) {
-        mac_set_error("SCStream stopped: %s",
-                [[error localizedDescription] UTF8String]);
-    }
+    (void) stream;
+    if (error != nil) mac_set_error("the sound capture stopped: %s", [[error localizedDescription] UTF8String]);
 }
 
 @end
 
-/* ─────────────────────────────────────────────────────────────────────────────
- * Public functions called from audio_engine.c
- * ───────────────────────────────────────────────────────────────────────────*/
+/* ------------------------------------------------------------------------
+ * Called from audio_engine.c
+ * --------------------------------------------------------------------- */
 
 void mac_engine_stop(void);
+
+/* Stops the stream, waiting for it so no callback is left running. */
+static void stop_stream(void) {
+    __atomic_add_fetch(&g_generation, 1, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&g_accepting, 0, __ATOMIC_RELEASE);
+    id stream = g_stream;
+    g_stream = nil;
+    if (stream != nil) {
+        if (@available(macOS 12.3, *)) {
+            dispatch_semaphore_t done = dispatch_semaphore_create(0);
+            [(SCStream *) stream stopCaptureWithCompletionHandler:^(NSError *e) {
+                (void) e;
+                dispatch_semaphore_signal(done);
+            }];
+            dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (int64_t) (2 * NSEC_PER_SEC)));
+        }
+    }
+    /* Whatever the queue still had to run, it runs now: then nothing writes any more. */
+    if (g_queue != NULL) dispatch_sync(g_queue, ^{});
+    g_delegate = nil;
+    ring_clear();
+}
 
 jboolean mac_engine_start(int sample_rate, int channels, int buffer_frames) {
     if (@available(macOS 12.3, *)) {
         if (g_mac_initialized) mac_engine_stop();
-
-        g_mac_channels    = channels;
-        g_mac_sample_rate = sample_rate;
-        g_mac_error[0]    = '\0';
-
-        g_ring = (RingBuffer *)calloc(1, sizeof(RingBuffer));
-        if (!g_ring) {
-            mac_set_error("Allocazione ring buffer fallita");
-            return JNI_FALSE;
+        g_mac_error[0] = '\0';
+        ring_clear();
+        if (g_queue == NULL) {
+            dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+            g_queue = dispatch_queue_create("wfss.sound", attr);
         }
 
-        g_sema = dispatch_semaphore_create(0);
-        __block int start_ok = 0;
+        dispatch_semaphore_t ready = dispatch_semaphore_create(0);
+        __block int started = 0;
+        int generation = __atomic_add_fetch(&g_generation, 1, __ATOMIC_ACQ_REL);
 
-        [SCShareableContent getShareableContentWithCompletionHandler:
-                ^(SCShareableContent *content, NSError *error) {
-                    if (error || !content) {
-                        mac_set_error("getShareableContent error: %s",
-                                error ? [[error localizedDescription] UTF8String]
-                                        : "content is nil");
-                        dispatch_semaphore_signal(g_sema);
-                        return;
-                    }
+        [SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *content, NSError *error) {
+            if (__atomic_load_n(&g_generation, __ATOMIC_ACQUIRE) != generation) {
+                dispatch_semaphore_signal(ready);
+                return;
+            }
+            if (error != nil || content == nil) {
+                mac_set_error("the sound cannot be captured (is Screen Recording allowed in System Settings?): %s",
+                              error != nil ? [[error localizedDescription] UTF8String] : "no content");
+                dispatch_semaphore_signal(ready);
+                return;
+            }
+            SCDisplay *display = content.displays.firstObject;
+            if (display == nil) {
+                mac_set_error("no display found");
+                dispatch_semaphore_signal(ready);
+                return;
+            }
+            SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:display excludingWindows:@[]];
+            SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+            cfg.capturesAudio = YES;
+            cfg.excludesCurrentProcessAudio = YES;
+            cfg.sampleRate = sample_rate;
+            cfg.channelCount = channels;
+            if (buffer_frames > 0) cfg.minimumFrameInterval = CMTimeMake(buffer_frames, sample_rate);
+            /* Only the sound matters here: the smallest picture. */
+            cfg.width = 2;
+            cfg.height = 2;
 
-                    /*
-                     * Filter: capture the whole display (audio included),
-                     * excluding our own window to avoid feedback.
-                     * For pure loopback (audio only) every window can be excluded
-                     * and only the display kept — SCKit still captures the
-                     * system audio.
-                     */
-                    SCContentFilter *filter;
-                    SCDisplay *display = content.displays.firstObject;
-                    if (!display) {
-                        mac_set_error("No display found");
-                        dispatch_semaphore_signal(g_sema);
-                        return;
-                    }
-
-                    filter = [[SCContentFilter alloc]
-                            initWithDisplay:display
-                           excludingWindows:@[]];
-
-                    SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
-                    cfg.capturesAudio           = YES;
-                    cfg.excludesCurrentProcessAudio = YES;  /* no feedback */
-                    cfg.sampleRate              = sample_rate;
-                    cfg.channelCount            = channels;
-
-                    /* Impostiamo dimensione frame in base al buffer_frames richiesto */
-                    if (buffer_frames > 0) {
-                        /*
-                         * minimumFrameInterval decides how often the callbacks arrive.
-                         * CMTime with value 1/sample_rate * buffer_frames.
-                         */
-                        cfg.minimumFrameInterval = CMTimeMake(buffer_frames, sample_rate);
-                    }
-
-                    /* The video does not matter here: minimum resolution */
-                    cfg.width  = 2;
-                    cfg.height = 2;
-
-                    WFASStreamDelegate *del = [[WFASStreamDelegate alloc] init];
-                    del.targetChannels   = channels;
-                    del.targetSampleRate = sample_rate;
-                    g_delegate = del;
-
-                    SCStream *stream = [[SCStream alloc]
-                            initWithFilter:filter
-                             configuration:cfg
-                                  delegate:del];
-                    g_stream = stream;
-
-                    NSError *addErr = nil;
-                    BOOL added = [stream addStreamOutput:del
-                                                    type:SCStreamOutputTypeAudio
-                                      sampleHandlerQueue:dispatch_get_global_queue(
-                                              QOS_CLASS_USER_INTERACTIVE, 0)
-                                                   error:&addErr];
-                    if (!added) {
-                        mac_set_error("addStreamOutput error: %s",
-                                [[addErr localizedDescription] UTF8String]);
-                        dispatch_semaphore_signal(g_sema);
-                        return;
-                    }
-
-                    [stream startCaptureWithCompletionHandler:^(NSError *startErr) {
-                        if (startErr) {
-                            mac_set_error("startCapture error: %s",
-                                    [[startErr localizedDescription] UTF8String]);
-                            start_ok = 0;
-                        } else {
-                            printf("[AudioEngine/macOS] SCStream started. %d ch, %d Hz\n",
-                                    channels, sample_rate);
-                            start_ok = 1;
-                        }
-                        dispatch_semaphore_signal(g_sema);
-                    }];
+            WfssSoundOutput *output = [[WfssSoundOutput alloc] init];
+            SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:output];
+            NSError *addError = nil;
+            if (![stream addStreamOutput:output type:SCStreamOutputTypeAudio sampleHandlerQueue:g_queue error:&addError]) {
+                mac_set_error("the sound output could not be added: %s", [[addError localizedDescription] UTF8String]);
+                dispatch_semaphore_signal(ready);
+                return;
+            }
+            g_delegate = output;
+            g_stream = stream;
+            __atomic_store_n(&g_accepting, 1, __ATOMIC_RELEASE);
+            [stream startCaptureWithCompletionHandler:^(NSError *startError) {
+                if (startError != nil) {
+                    mac_set_error("the sound capture did not start: %s", [[startError localizedDescription] UTF8String]);
+                } else {
+                    started = 1;
                 }
-        ];
+                dispatch_semaphore_signal(ready);
+            }];
+        }];
 
-        /* Attendi al massimo 5 secondi */
-        dispatch_time_t timeout = dispatch_time(DISPATCH_TIME_NOW,
-                (int64_t)(5 * NSEC_PER_SEC));
-        long rc = dispatch_semaphore_wait(g_sema, timeout);
-        if (rc != 0) {
-            mac_set_error("Timed out waiting for SCShareableContent");
+        long timed_out = dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, (int64_t) (5 * NSEC_PER_SEC)));
+        if (timed_out != 0 || !started) {
+            if (timed_out != 0) mac_set_error("the sound capture did not answer in time");
+            stop_stream();
             return JNI_FALSE;
         }
-
-        if (!start_ok) return JNI_FALSE;
-
         g_mac_initialized = 1;
         return JNI_TRUE;
-
-    } else {
-        mac_set_error("ScreenCaptureKit richiede macOS 12.3 o superiore. "
-                      "Installa BlackHole 2ch e riavvia l'app.");
-        return JNI_FALSE;
     }
+    mac_set_error("capturing the sound needs macOS 12.3 or later");
+    return JNI_FALSE;
 }
 
-jint mac_engine_read(int16_t *out_buf, int num_stereo_samples) {
-    if (!g_mac_initialized || !g_ring) return 0;
-
+/* Fills out with `frames` stereo frames when they are there within about 50 ms. */
+jint mac_engine_read(int16_t *out, int frames) {
+    if (!g_mac_initialized || frames <= 0) return 0;
+    size_t n = (size_t) frames * 2;
+    if (n > RING_SHORTS / 2) n = RING_SHORTS / 2;
     for (int attempt = 0; attempt < 50; attempt++) {
-        if (ring_read(out_buf, (size_t)(num_stereo_samples * 2))) {
-            return (jint)num_stereo_samples;
-        }
+        if (ring_read(out, n)) return (jint) (n / 2);
         struct timespec ts = {0, 1000000L};
         nanosleep(&ts, NULL);
     }
-
     return 0;
 }
 
 void mac_engine_stop(void) {
-    if (!g_mac_initialized) return;
+    if (!g_mac_initialized && g_stream == nil) return;
     g_mac_initialized = 0;
-
-    if (g_stream) {
-        if (@available(macOS 12.3, *)) {
-            [(SCStream *)g_stream stopCaptureWithCompletionHandler:^(NSError *e) {
-                if (e) fprintf(stderr, "[AudioEngine/macOS] stopCapture: %s\n",
-                            [[e localizedDescription] UTF8String]);
-            }];
-        }
-        g_stream = nil;
-    }
-    g_delegate = nil;
-
-    if (g_ring) {
-        free(g_ring);
-        g_ring = NULL;
-    }
-
-    if (g_sema) {
-        g_sema = NULL;
-    }
-
-    printf("[AudioEngine/macOS] Stopped.\n");
+    stop_stream();
 }
 
-void mac_engine_get_error(char *buf, int buf_size) {
-    strncpy(buf, g_mac_error, (size_t)buf_size - 1);
-    buf[buf_size - 1] = '\0';
-}
-
-float mac_get_system_volume(void) {
-    AudioObjectPropertyAddress addr = {
-            kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
-            kAudioDevicePropertyScopeOutput,
-            kAudioObjectPropertyElementMain
-    };
-
-    AudioDeviceID deviceID = kAudioObjectUnknown;
-    UInt32 dataSize = sizeof(AudioDeviceID);
-    AudioObjectPropertyAddress defaultAddr = {
-            kAudioHardwarePropertyDefaultOutputDevice,
-            kAudioObjectPropertyScopeGlobal,
-            kAudioObjectPropertyElementMain
-    };
-    OSStatus st = AudioObjectGetPropertyData(kAudioObjectSystemObject, &defaultAddr,
-            0, NULL, &dataSize, &deviceID);
-    if (st != noErr || deviceID == kAudioObjectUnknown) return -1.0f;
-
-    Float32 volume = 0.0f;
-    dataSize = sizeof(Float32);
-    st = AudioObjectGetPropertyData(deviceID, &addr, 0, NULL, &dataSize, &volume);
-    if (st != noErr) return -1.0f;
-    return (float)volume;
-}
-
-void mac_set_system_volume(float volume) {
-    AudioDeviceID deviceID = kAudioObjectUnknown;
-    UInt32 dataSize = sizeof(AudioDeviceID);
-    AudioObjectPropertyAddress defaultAddr = {
-            kAudioHardwarePropertyDefaultOutputDevice,
-            kAudioObjectPropertyScopeGlobal,
-            kAudioObjectPropertyElementMain
-    };
-    OSStatus st = AudioObjectGetPropertyData(kAudioObjectSystemObject, &defaultAddr,
-            0, NULL, &dataSize, &deviceID);
-    if (st != noErr || deviceID == kAudioObjectUnknown) return;
-
-    AudioObjectPropertyAddress addr = {
-            kAudioHardwareServiceDeviceProperty_VirtualMainVolume,
-            kAudioDevicePropertyScopeOutput,
-            kAudioObjectPropertyElementMain
-    };
-    Float32 v = (Float32)volume;
-    dataSize = sizeof(Float32);
-    AudioObjectSetPropertyData(deviceID, &addr, 0, NULL, dataSize, &v);
+void mac_engine_get_error(char *buf, int size) {
+    if (buf == NULL || size <= 0) return;
+    snprintf(buf, (size_t) size, "%s", g_mac_error);
 }
