@@ -30,13 +30,12 @@ import javax.sound.sampled.SourceDataLine
 /*
  * Module: platform/audio
  *
- * The desktop side of the sound, behind the interfaces of the WFAS module:
- *  - EngineAudioSource (WfasAudioSource): what this PC plays, taken from the
+ * The desktop side of the sound, behind the interfaces of core/media:
+ *  - EngineAudioSource (WfssAudioCapture): what this PC plays, taken from the
  *    loopback of the sound card by the native audio engine;
- *  - FfOpusEncoder (WfasPayloadEncoder) and FfOpusDecoder
- *    (WfasPayloadDecoder): the Opus payload two WiFi Screen Streaming
- *    applications may agree on; WFAS itself is never changed;
- *  - JavaSoundSink (WfasAudioSink): the speakers of this PC.
+ *  - FfOpusEncoder (WfssOpusEncoder) and FfOpusDecoder
+ *    (WfssOpusDecoder): the Opus of the AUDIO of WFSS (section 25.1);
+ *  - JavaSoundSink (WfssSpeaker): the speakers of this PC.
  *
  * Sound is transient: samples live in a few reused buffers, which are
  * overwritten when the stream ends. Nothing is ever written anywhere else.
@@ -47,7 +46,7 @@ class EngineAudioSource(
     private val sampleRate: Int,
     private val channels: Int,
     private val muteLocal: Boolean
-) : WfasAudioSource {
+) : WfssAudioCapture {
 
     private var engine: AudioEngine? = null
 
@@ -83,7 +82,7 @@ class EngineAudioSource(
 }
 
 /** Opus through ffmpeg's libopus encoder: 20 ms per packet, at 48 kHz. */
-class FfOpusEncoder : WfasPayloadEncoder {
+class FfOpusEncoder : WfssOpusEncoder {
 
     private var context: AVCodecContext? = null
     private var frame: AVFrame? = null
@@ -107,7 +106,8 @@ class FfOpusEncoder : WfasPayloadEncoder {
         val options = AVDictionary(null as Pointer?)
         avutil.av_dict_set(options, "application", "audio", 0)
         avutil.av_dict_set(options, "frame_duration", "20", 0)
-        avutil.av_dict_set(options, "vbr", "on", 0)
+        // Constant bitrate: an AUDIO of WFSS has the exact size of its epoch (section 25.1).
+        avutil.av_dict_set(options, "vbr", "off", 0)
         if (lossProtection) {
             avutil.av_dict_set(options, "fec", "1", 0)
             avutil.av_dict_set(options, "packet_loss", "10", 0)
@@ -179,7 +179,7 @@ class FfOpusEncoder : WfasPayloadEncoder {
 }
 
 /** Opus through ffmpeg's own decoder, which is part of every build. */
-class FfOpusDecoder : WfasPayloadDecoder {
+class FfOpusDecoder : WfssOpusDecoder {
 
     private var context: AVCodecContext? = null
     private var frame: AVFrame? = null
@@ -269,7 +269,13 @@ class FfOpusDecoder : WfasPayloadDecoder {
  * of a second is already waiting, new samples are dropped so the sound does
  * not drift behind the picture.
  */
-class JavaSoundSink(private val onEvent: (String) -> Unit) : WfasAudioSink {
+/**
+ * The speakers. [delayMs] is the sound kept ready before them: a packet
+ * that would take the queue past it, plus one packet of room, is left out,
+ * so that the delay does not grow when the other device's clock runs a
+ * little faster than this one or after a burst of the network.
+ */
+class JavaSoundSink(private val onEvent: (String) -> Unit, private val delayMs: Int = 80) : WfssSpeaker {
 
     @Volatile
     var muted = false
@@ -277,6 +283,8 @@ class JavaSoundSink(private val onEvent: (String) -> Unit) : WfasAudioSink {
     private var line: SourceDataLine? = null
     private var bytes = ByteArray(0)
     private var frameSize = 4
+    private var target = 0
+    private var room = 0
 
     override fun open(sampleRate: Int, channels: Int): Boolean {
         close()
@@ -284,8 +292,11 @@ class JavaSoundSink(private val onEvent: (String) -> Unit) : WfasAudioSink {
             val format = AudioFormat(sampleRate.toFloat(), 16, channels, true, false)
             val made = AudioSystem.getSourceDataLine(format)
             frameSize = 2 * channels
-            // About 200 ms of room: enough to ride out the network, not enough to lag.
-            made.open(format, sampleRate / 5 * frameSize)
+            target = sampleRate * delayMs.coerceIn(20, 500) / 1000
+            // One packet of 20 ms above the target.
+            room = sampleRate / 50
+            // Twice the target, at least 100 ms: the line never refuses what the target allows.
+            made.open(format, maxOf(target * 2, sampleRate / 10) * frameSize)
             made.start()
             line = made
             true
@@ -313,6 +324,7 @@ class JavaSoundSink(private val onEvent: (String) -> Unit) : WfasAudioSink {
             }
         }
         if (out.available() < size) return
+        if (pendingFrames() + size / frameSize > target + room) return
         out.write(bytes, 0, size - size % frameSize)
     }
 

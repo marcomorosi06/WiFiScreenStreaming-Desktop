@@ -10,7 +10,11 @@ them.
 
 | Component | Version (build.gradle.kts) | Author | Licence | Used for |
 | --------- | -------------------------- | ------ | ------- | -------- |
-| Bouncy Castle `bcprov-jdk18on` | 1.87 | The Legion of the Bouncy Castle Inc. | MIT (`BouncyCastle.txt`) | X25519, Ed25519, J-PAKE, ChaCha20-Poly1305, HKDF |
+| WFSS protocol library: `wfss-core`, `wfss-wire`, `wfas3-sys` (the bundle in `wfss/`, used unmodified) | 0.1.0, publication of 2 December 2026 (every file in `wfss.sha256`) | Marco Morosi | MIT (`WFSS-MIT.txt`) | WFSS, WFSS-control and WFAS v3: pairs, keys, handshake, records, media, control |
+| WFAS v3 (draft 8) and its third-party primitives: HACL*, KaRaMeL headers, libcrux ML-KEM-768, fiat-crypto | in `wfss/crates/wfas3-sys/wfas-v3/` | Marco Morosi; the HACL* and KaRaMeL authors, Cryspen, the fiat-crypto authors | MIT, Apache-2.0, BSD-1-Clause, as its `NOTICE` says (all texts in `WFSS-THIRD-PARTY.txt`) | X25519, ML-KEM-768, ChaCha20-Poly1305, HKDF, the pairing of WFAS v3 |
+| zeroize | 1.8.2 | the RustCrypto developers | Apache-2.0 OR MIT, used under MIT (`WFSS-THIRD-PARTY.txt`) | erasing secrets from memory |
+| Unicode Character Database 18.0.0 (data, in the tables of `wfss-wire`) | 18.0.0 | Unicode, Inc. | Unicode License v3 (`WFSS-THIRD-PARTY.txt`) | the classes of TEXT of WFSS-control |
+| Rust standard library (inside `libwfss_host`, built from `native/wfss-host`) | the Rust toolchain used to build, 1.97 or later | the Rust project developers | MIT OR Apache-2.0, used under Apache-2.0 (`Apache-2.0.txt`) | the runtime of the native protocol library |
 | Compose Multiplatform (runtime, UI, foundation, Material 3) | plugin 1.12.2, material3 1.12.0-alpha03 | JetBrains, Google / AOSP | Apache-2.0 | the window |
 | Material icons for Compose (material-icons-extended) | 1.7.3 | JetBrains, Google / AOSP | Apache-2.0 | the icons of the window |
 | Skiko, with Skia inside | through Compose | JetBrains; Google | Apache-2.0; Skia: BSD-3-Clause (`Skia-BSD-3-Clause.txt`) | drawing the window |
@@ -18,8 +22,6 @@ them.
 | Kotlin standard library, kotlinx.coroutines (core, swing) | 2.4.20, 1.10.2 | JetBrains | Apache-2.0 | the language runtime; the Swing module runs the window's coroutines on the event thread |
 | JavaCV, JavaCPP | 1.5.14 | Samuel Audet (Bytedeco) | Apache-2.0 (dual licensed with GPLv2 + Classpath Exception; used here under Apache-2.0) | the bridge to FFmpeg |
 | FFmpeg, as built by the JavaCPP Presets (`org.bytedeco:ffmpeg`) | 8.1.2-1.5.14 | the FFmpeg developers; Bytedeco | LGPL-2.1-or-later (`LGPL-2.1.txt`); with `-Pgpl=true`: GPL-2.0-or-later (`GPL-2.0.txt`), and the whole program is then under the GPL | capture on Windows and macOS, video encoders and decoders, scaling, Opus |
-| JmDNS | 3.5.9 | the JmDNS authors | Apache-2.0 | the mDNS announcement on the local network |
-| SLF4J no-op binding | 2.0.17 | QOS.ch | MIT (`SLF4J.txt`) | makes sure JmDNS logs nothing |
 | JetBrains Runtime / OpenJDK (bundled in the packages) | 21 | JetBrains, Oracle and the OpenJDK contributors | GPL-2.0 with the Classpath Exception | the Java runtime; its own licence and notices are in the `legal/` folder of the bundled runtime |
 
 FFmpeg is used as shared libraries loaded at run time (inside the
@@ -41,20 +43,26 @@ system and keep their own licences:
 | --------- | ------- | -------- |
 | PipeWire (`libpipewire-0.3`) | MIT | the screen on Wayland |
 | GLib / GIO | LGPL-2.1-or-later | D-Bus calls to the desktop portal and notifications |
-| libsecret (optional) | LGPL-2.1-or-later | the key of this PC sealed in the Secret Service |
+| libsecret (required on Linux) | LGPL-2.1-or-later | the key of the archive of WFSS in the Secret Service (section 6.2 of the specification) |
 | PulseAudio client libraries (`libpulse`, `libpulse-simple`), or PipeWire's | LGPL-2.1-or-later | the sound of this PC on Linux |
-| Windows: WASAPI, DPAPI, SendInput; macOS: ScreenCaptureKit, Keychain, CoreGraphics | system | sound, key at rest, typing |
+| Windows: WASAPI, DPAPI, SendInput; macOS: ScreenCaptureKit, Keychain, CoreGraphics | system | sound, the key of the archive, typing |
 
 ## Licence texts
 
 - Apache License 2.0: `src/main/resources/licenses/Apache-2.0.txt`
-- MIT (Bouncy Castle): `src/main/resources/licenses/BouncyCastle.txt`
-- MIT (SLF4J): `src/main/resources/licenses/SLF4J.txt`
+- MIT (the WFSS protocol library): `src/main/resources/licenses/WFSS-MIT.txt`, a copy of `wfss/LICENSE`
+- The third-party notices of the WFSS protocol library, with the full texts
+  of WFAS v3, HACL*, KaRaMeL, libcrux, fiat-crypto (MIT, Apache-2.0,
+  BSD-1-Clause), zeroize (MIT) and the Unicode License v3:
+  `src/main/resources/licenses/WFSS-THIRD-PARTY.txt`, a copy of
+  `wfss/THIRD_PARTY_NOTICES.md`
 - BSD-3-Clause (Skia): `src/main/resources/licenses/Skia-BSD-3-Clause.txt`
 - LGPL 2.1 (FFmpeg): `src/main/resources/licenses/LGPL-2.1.txt`
 - GPL 2.0 (FFmpeg with `-Pgpl=true`): `src/main/resources/licenses/GPL-2.0.txt`
 - EUPL 1.2 (this program): `LICENSE.md`
 
-Keeping this file true: a new dependency in `build.gradle.kts` goes into
-the first table, and, if its licence is a new one, its text into
-`src/main/resources/licenses/`.
+Keeping this file true: a new dependency in `build.gradle.kts` or in
+`native/wfss-host/Cargo.toml` goes into the first table, and, if its
+licence is a new one, its text into `src/main/resources/licenses/`. A new
+publication of the WFSS bundle replaces `wfss/`, `wfss.sha256` and the two
+`WFSS-*.txt` copies together.

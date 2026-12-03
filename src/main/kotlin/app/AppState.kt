@@ -14,44 +14,31 @@
  * See the Licence for the specific language governing permissions and
  * limitations under the Licence.
  */
+
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.atomic.AtomicReference
+import java.io.File
 
 /*
  * Module: app/state
  *
- * The single place the interface reads from and acts through. Questions
- * coming from the network (pairing, watching, the receiver's code) wait
- * here for the person's answer; an answer is only taken for the question
- * it was given for, never sooner than a moment after it appeared, and no
- * answer in time is a no.
+ * The single place the interface reads from and acts through. The protocol
+ * (WFSS and WFSS-control on WFAS v3) runs in the native host; this class
+ * starts it on the archive, tells it the network interfaces and the
+ * settings, turns its events into what the window shows, and turns the
+ * answers of the person into its commands. A question is answered only
+ * while it is shown, never within a second of its appearance (section
+ * 40.1), and no answer in time is a no: the host counts the time.
  */
 
 private const val LOG_LIMIT = 800
-private const val WATCH_ANSWER_MS = 45_000L
-private const val APPROVAL_ANSWER_MS = 120_000L
-private const val SAS_ANSWER_MS = 120_000L
 
-/** A yes given sooner than this after a question appeared was not given to that question. */
-private const val READING_MS = 900L
-
-/**
- * A question waiting for the person at this PC. The answer is tied to the
- * question it was given for: a click meant for a dialog that has just been
- * replaced by another one answers nothing.
- */
-private class Question<T : Any>(val subject: T) {
-    val answer = CompletableDeferred<Boolean>()
-    val shownAt = System.currentTimeMillis()
-}
+/** A yes given sooner than this after a question appeared is not taken (section 40.1). */
+private const val READING_MS = 1_000L
 
 /** The two things this program does. */
 enum class Page { SEND, RECEIVE }
@@ -59,123 +46,291 @@ enum class Page { SEND, RECEIVE }
 /** One file this program keeps, shown to the user exactly as it is. */
 class StoredFile(val path: String, val what: String, val present: Boolean)
 
-/**
- * Everything the window shows. Nothing in here is ever written to disk
- * except through Config and the two lists of paired devices: the event list
- * lives in memory and is gone when the program closes.
- */
+/** The pairing window of this PC as the server of WFAS v3 (13.2). */
+class PairWindow(val pin: Boolean, val text: String, val qr: String, val openedAt: Long) {
+    val secondsLeft: Long get() = ((openedAt + 120_000L - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
+}
+
+/** A question of the host shown to the person. */
+class Asked(val q: WfssEvent.Question) {
+    val shownAt = System.currentTimeMillis()
+    val readable: Boolean get() = System.currentTimeMillis() - shownAt >= READING_MS
+}
+
+/** This PC pairing as a client: what is going on. */
+class ClientPairing(val pin: Boolean, val guest: Boolean, val stage: String, val code: Int? = null, val failed: String? = null)
+
 class AppState(initial: Options, private val scope: CoroutineScope) {
 
     var options by mutableStateOf(initial.also { DesktopLinks.listenOn = it.listenOn })
         private set
 
     var page by mutableStateOf(Page.SEND)
+    var showDevices by mutableStateOf(false)
+    var showSettings by mutableStateOf(false)
 
+    /** Why the protocol is not available, or null when it runs. */
+    var hostError by mutableStateOf<String?>(null)
+        private set
+    var hostReady by mutableStateOf(false)
+        private set
+
+    var pairs by mutableStateOf<List<WfssPair>>(emptyList())
+        private set
+
+    // Sharing (T).
     var running by mutableStateOf(false)
         private set
-
-    var client by mutableStateOf<String?>(null)
+    var listening by mutableStateOf(0)
         private set
-
     var stats by mutableStateOf<Stats?>(null)
         private set
+    var viewers by mutableStateOf<List<WfssViewer>>(emptyList())
+        private set
+    var controlled by mutableStateOf(false)
+        private set
+    var window by mutableStateOf<PairWindow?>(null)
+        private set
+    var lastWindowFailures by mutableStateOf(0)
+        private set
+    var question by mutableStateOf<Asked?>(null)
+        private set
+    var paused by mutableStateOf<Map<Int, Long>>(emptyMap())
+        private set
+    var forgetAsked by mutableStateOf<Int?>(null)
+        private set
+
+    // Watching (R).
+    var beacons by mutableStateOf<List<WfssBeacon>>(emptyList())
+        private set
+    var clientPairing by mutableStateOf<ClientPairing?>(null)
+        private set
+    var watching by mutableStateOf<Int?>(null)
+        private set
+    var watchStatus by mutableStateOf("")
+        private set
+    var watchOpen by mutableStateOf(false)
+        private set
+
+    /** Turning on remote control waits for the warning to be read: this is what happens on Continue. */
+    var controlWarning by mutableStateOf<(() -> Unit)?>(null)
 
     var addresses by mutableStateOf(localAddresses())
         private set
 
-    var recommended by mutableStateOf<String?>(null)
-        private set
-
-    var identity by mutableStateOf<WssIdentity?>(null)
-        private set
-
-    var deviceList by mutableStateOf<List<Device>>(emptyList())
-        private set
-
-    var transmitterList by mutableStateOf<List<Device>>(emptyList())
-        private set
-
-    var pairingPin by mutableStateOf<String?>(null)
-        private set
-
-    var pairingSas by mutableStateOf<String?>(null)
-        private set
-
-    var pairingSeconds by mutableStateOf(0L)
-        private set
-
-    var pairingAttempts by mutableStateOf(0)
-        private set
-
-    var approval by mutableStateOf<DeviceRequest?>(null)
-        private set
-
-    /** A device that never paired is asking to watch: the person at this PC decides. */
-    var watchRequest by mutableStateOf<WatchRequest?>(null)
-        private set
-
-    var showDevices by mutableStateOf(false)
-
-    var showSettings by mutableStateOf(false)
-
-    /**
-     * Turning on remote control waits for the warning to be read: this is what
-     * happens on Continue. Null when no warning is open.
-     */
-    var controlWarning by mutableStateOf<(() -> Unit)?>(null)
-
-    /** A paired device is using mouse and keyboard of this PC right now. */
-    var controlled by mutableStateOf(false)
-
-    // Receiving.
-    var receiving by mutableStateOf(false)
-        private set
-
-    var receivingFrom by mutableStateOf<String?>(null)
-        private set
-
-    var receivingVerified by mutableStateOf(false)
-        private set
-
-    var receivingStatus by mutableStateOf("")
-
-    /** Why the last connection was not opened, and what the person may choose next. */
-    var receiveRefusal by mutableStateOf<ReceiveRefusal?>(null)
-        private set
-
-    var found by mutableStateOf<List<FoundTransmitter>>(emptyList())
-        private set
-
-    /** Pairing as a receiver: the number that must match the transmitter's. */
-    var confirmSas by mutableStateOf<String?>(null)
-        private set
-
-    var confirmSasWith by mutableStateOf("")
-        private set
-
     val log = mutableStateListOf<String>()
 
+    private var host: WfssHost? = null
     private var server: ScreenServer? = null
-    private var devices: WssDevices? = null
-    private var transmitters: WssDevices? = null
-    private var pairing: PairingWindow? = null
-    private var viewer: ScreenClient? = null
-    private var finder: Finder? = null
-    private val approvalAsked = AtomicReference<Question<DeviceRequest>?>(null)
-    private val watchAsked = AtomicReference<Question<WatchRequest>?>(null)
-    private val sasAsked = AtomicReference<Question<String>?>(null)
-
-    val usb: LocalAddress? get() = addresses.firstOrNull { it.kind == LinkKind.USB }
-    val wifi: LocalAddress? get() = addresses.firstOrNull { it.kind == LinkKind.NORMAL }
-
-    val fingerprint: String? get() = identity?.fingerprint
+    private var client: ScreenClient? = null
+    private var linksSent: List<Pair<java.net.InetAddress, Int>>? = null
 
     init {
-        say("ready. Share shows this screen to another device, Watch shows another device here.")
-        refreshLink()
-        // Keys that already exist are loaded; none is created before the user pairs.
-        if (Config.identityFile().isFile) trust()
+        say("ready. Share shows this screen to a paired device, Watch shows a paired device here.")
+        sweepOldFiles()
+        startHost()
     }
+
+    // ---------------------------------------------------------------- host
+
+    private fun startHost() {
+        val made = WfssHost { e -> event(e) }
+        val dir = DesktopArchive.dir()
+        val key = try {
+            DesktopArchive.key()
+        } catch (e: Exception) {
+            hostError = e.message ?: "the key of the archive is not available"
+            say("WFSS not started: $hostError")
+            return
+        }
+        val code = try {
+            NativeLibrary.load("wfss_host")?.let { throw IllegalStateException(it) }
+            made.start(dir.path, key, deviceName(options), System.getProperty("user.home"))
+        } catch (e: Throwable) {
+            hostError = "the protocol library could not be loaded: ${e.message}"
+            say("WFSS not started: $hostError")
+            return
+        } finally {
+            key.fill(0)
+        }
+        if (code != WfssStart.OK) {
+            hostError = WfssStart.describe(code)
+            say("WFSS not started: $hostError")
+            return
+        }
+        host = made
+    }
+
+    private fun event(e: WfssEvent) {
+        // Pictures, sound and input go straight to their side, off the
+        // window thread: they must not wait for drawing.
+        when (e) {
+            is WfssEvent.VideoFrame -> return client?.takeIf { it.pair == e.pair }?.onVideoFrame(e) ?: Unit
+            is WfssEvent.AudioFrame -> return client?.takeIf { it.pair == e.pair }?.onAudioFrame(e) ?: Unit
+            is WfssEvent.VideoConfig -> return client?.takeIf { it.pair == e.pair }?.onVideoConfig(e) ?: Unit
+            is WfssEvent.AudioParams -> return client?.takeIf { it.pair == e.pair }?.onAudioParams(e) ?: Unit
+            is WfssEvent.Encode -> return server?.onEncode(e) ?: Unit
+            is WfssEvent.Encoder -> return server?.onEncoder(e) ?: Unit
+            is WfssEvent.Bitrate -> return server?.onBitrate(e.bps) ?: Unit
+            is WfssEvent.AudioEncoder -> return server?.onAudioEncoder(e) ?: Unit
+            is WfssEvent.Inject -> return server?.onInject(e) ?: Unit
+            is WfssEvent.Portal -> server?.onPortal(e)
+            is WfssEvent.Control -> client?.takeIf { it.pair == e.pair }?.onControl(e)
+            is WfssEvent.State -> client?.takeIf { it.pair == e.pair }?.onState(e)
+            else -> Unit
+        }
+        post { ui(e) }
+    }
+
+    private fun ui(e: WfssEvent) {
+        when (e) {
+            WfssEvent.Ready -> {
+                hostReady = true
+                sendSettings()
+                refreshLinks()
+                say("WFSS ready: ${DesktopArchive.label} keeps the key of the archive")
+            }
+            is WfssEvent.Pairs -> pairs = e.pairs
+            is WfssEvent.Window -> {
+                window = PairWindow(e.kind == Wfss.WINDOW_PIN, e.text, e.qr, System.currentTimeMillis())
+                say(if (e.kind == Wfss.WINDOW_PIN) "pairing window open: the PIN is on this screen" else "pairing window open: the code is on this screen")
+            }
+            is WfssEvent.WindowClosed -> {
+                window = null
+                lastWindowFailures = e.failedAttempts
+                if (e.failedAttempts > 0) say("pairing window closed: ${e.failedAttempts} attempts ended without a pair")
+            }
+            is WfssEvent.Beacon -> {
+                val b = e.beacon
+                beacons = (beacons.filterNot { it.nonce.contentEquals(b.nonce) } + b).takeLast(8)
+            }
+            is WfssEvent.PairCode -> clientPairing = clientPairing?.let {
+                ClientPairing(it.pin, it.guest, "compare", e.code)
+            } ?: ClientPairing(true, false, "compare", e.code)
+            is WfssEvent.Paired -> {
+                say("paired with ${e.name}" + if (e.guest) " (guest, for one session)" else "")
+                val asked = clientPairing
+                clientPairing = null
+                beacons = emptyList()
+                host?.beacons(false)
+                // A guest pair is made to watch once: the session starts now.
+                if (e.guest && asked?.guest == true) watch(e.pair)
+            }
+            is WfssEvent.PairFailed -> {
+                val why = Wfss.pairFailedText(e.status)
+                say("pairing failed: $why")
+                clientPairing = ClientPairing(clientPairing?.pin ?: false, false, "failed", null, why)
+                if (e.race) {
+                    say(
+                        "WARNING: another device may have been paired in place of this one. " +
+                            "Look at the paired devices and remove any you do not know."
+                    )
+                }
+            }
+            is WfssEvent.Question -> question = Asked(e)
+            is WfssEvent.QuestionHide -> if (question?.q?.id == e.id) question = null
+            is WfssEvent.Watch -> watchEvent(e)
+            is WfssEvent.Viewers -> viewers = e.viewers
+            is WfssEvent.Portal -> when (e.op) {
+                Wfss.PORTAL_GRANTED -> controlled = true
+                Wfss.PORTAL_ENDED -> {
+                    controlled = false
+                    say("control ended: ${Wfss.controlStateText(e.state)}")
+                }
+                Wfss.PORTAL_LOWERED -> say("control permission lowered to never for a paired device")
+            }
+            is WfssEvent.Alarm -> {
+                val name = pairs.firstOrNull { it.id == e.pair }?.name ?: "a paired device"
+                say(
+                    "ALARM on $name: its keys completed a session elsewhere (a copy of one of the two devices), " +
+                        "or the archive of one of them went back in time. Nothing more is opened with it: pair again."
+                )
+            }
+            is WfssEvent.Notice -> say(
+                when (e.code) {
+                    Wfss.N_DISK -> "the disk does not write: ${e.text}"
+                    Wfss.N_PROPOSE_LOWER -> {
+                        val name = pairs.firstOrNull { it.id == e.value }?.name ?: "a device"
+                        "$name was refused several times: consider setting its ${e.text} permission to never (Devices)"
+                    }
+                    Wfss.N_WRONG_CODE -> "wrong code: three wrong codes count as a no"
+                    else -> e.text
+                }
+            )
+            is WfssEvent.Sharing -> {
+                listening = if (e.on) e.listeners else 0
+            }
+            is WfssEvent.Pause -> paused = paused + (e.pair to (System.currentTimeMillis() + e.forMs))
+            is WfssEvent.ForgetAsked -> forgetAsked = e.pair
+            is WfssEvent.Fatal -> {
+                hostError = e.text
+                say("WFSS stopped: ${e.text}")
+            }
+            WfssEvent.Gone -> {
+                hostReady = false
+            }
+            else -> Unit
+        }
+    }
+
+    private fun watchEvent(e: WfssEvent.Watch) {
+        if (e.pair != watching) return
+        val name = pairs.firstOrNull { it.id == e.pair }?.name ?: "the device"
+        when (e.state) {
+            Wfss.WATCH_LOOKING -> watchStatus = "looking for $name on this network"
+            Wfss.WATCH_RETRYING -> watchStatus = "trying again in ${e.value / 1000 + 1} s"
+            Wfss.WATCH_WAITING -> {
+                watchStatus = "waiting for the person on $name to say yes"
+                watchOpen = true
+                client?.waiting(e.a)
+            }
+            Wfss.WATCH_OPEN -> {
+                watchStatus = "watching $name"
+                watchOpen = true
+                client?.opened(e.a)
+            }
+            Wfss.WATCH_REFUSED -> {
+                watchStatus = "$name said no"
+                say("$name did not let this PC watch")
+            }
+            Wfss.WATCH_FIREWALL -> say("nothing came from $name for 12 s: a firewall may block UDP 14115")
+            Wfss.WATCH_THROUGH_ANOTHER -> say("$name was reached through another of its addresses")
+            Wfss.WATCH_ENDED -> {
+                say("watching $name: ${Wfss.endText(e.a, e.b)}")
+                endWatch()
+            }
+            Wfss.WATCH_CLOSED -> {
+                say("watching $name: ${Wfss.closeText(e.a, e.b)}")
+                endWatch()
+            }
+        }
+    }
+
+    private fun endWatch() {
+        client?.closeLocal()
+        client = null
+        watching = null
+        watchOpen = false
+        watchStatus = ""
+    }
+
+    private fun sendSettings() {
+        val o = options
+        host?.name(deviceName(o))
+        host?.settings(o.maxViewers, o.multicast, o.dscp, o.superBlocked, true)
+    }
+
+    private fun refreshLinks() {
+        val h = host ?: return
+        val links = WfssHost.linksOf(Lan.localAddresses(DesktopLinks.rule))
+        if (links != linksSent) {
+            linksSent = links
+            h.links(links)
+            h.networkChanged()
+        }
+    }
+
+    // ------------------------------------------------------------ settings
 
     fun update(next: Options) {
         options = next
@@ -183,7 +338,8 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
         AppDebug.apply(next.debugLog)
         Config.save(next)
         addresses = localAddresses()
-        refreshLink()
+        sendSettings()
+        refreshLinks()
     }
 
     fun say(message: String) {
@@ -198,382 +354,240 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
 
     fun tick() {
         addresses = localAddresses()
-        refreshLink()
-        val window = pairing
-        if (window != null) {
-            if (window.isOpen) {
-                pairingSeconds = window.secondsLeft
-                pairingAttempts = window.attemptsLeft
-            } else if (pairingSas == null) {
-                closePairing()
-            }
-        }
+        refreshLinks()
+        val now = System.currentTimeMillis()
+        if (paused.values.any { it <= now }) paused = paused.filterValues { it > now }
+        window?.let { if (it.secondsLeft <= 0) window = null }
     }
 
-    private fun refreshLink() {
-        val target = when (options.linkMode) {
-            LINK_USB -> usb
-            LINK_WIFI -> wifi
-            else -> usb ?: wifi
-        }
-        recommended = target?.let { "${it.address}:${options.port}" }
-    }
+    fun refreshDevices() = Unit
 
-    /** The identity of this PC and the devices it paired with. Created on first use, never before. */
-    fun trust(): WfssAccept.Trust? {
-        val known = identity
-        val store = devices
-        if (known != null && store != null) return WfssAccept.Trust(known, store)
-        return try {
-            val created = WssIdentity.loadOrCreate(Config.identityFile(), DesktopVault.current)
-            val list = WssDevices(Config.devicesFile())
-            val sources = WssDevices(Config.transmittersFile())
-            identity = created
-            devices = list
-            transmitters = sources
-            deviceList = list.all()
-            transmitterList = sources.all()
-            WfssAccept.Trust(created, list)
-        } catch (e: Exception) {
-            say("pairing unavailable: ${e.message}")
-            null
-        }
-    }
-
-    fun refreshDevices() {
-        deviceList = devices?.all() ?: emptyList()
-        transmitterList = transmitters?.all() ?: emptyList()
-        // A list that could not be written is said out loud: what the window
-        // shows would otherwise not be what the next start finds.
-        val trouble = devices?.problem ?: transmitters?.problem
-        if (trouble != null && trouble != lastProblem) say(trouble)
-        lastProblem = trouble
-    }
-
-    private var lastProblem: String? = null
-
-    fun forget(device: Device) {
-        devices?.forget(device.publicKey)
-        // Removed means out now, not at the next connection.
-        server?.dropDevice(device.publicKey)
-        refreshDevices()
-        say("device removed: ${device.name}")
-    }
-
-    fun forgetTransmitter(device: Device) {
-        transmitters?.forget(device.publicKey)
-        refreshDevices()
-        say("transmitter removed: ${device.name}")
-    }
-
-    fun rename(device: Device, name: String) {
-        devices?.rename(device.publicKey, name)
-        refreshDevices()
-    }
-
-    fun openPairing(): Boolean {
-        val pair = trust() ?: return false
-        if (!running) {
-            say("pairing needs the transmitter running, starting it now")
-            start()
-        }
-        if (!running) return false
-        closePairing()
-        // The PIN is about to be on this screen: nobody who has not paired may be looking at it.
-        if (server?.unpairedViewer == true) {
-            server?.dropUnpairedViewer("a pairing is starting on the transmitter")
-            say("the device that was watching without pairing was disconnected: it would have seen the PIN")
-        }
-        val window = PairingWindow()
-        pairing = window
-        pairingPin = window.display
-        pairingSas = null
-        pairingSeconds = window.secondsLeft
-        pairingAttempts = window.attemptsLeft
-        say("pairing open: the PIN is on the screen of this PC")
-        say("PC fingerprint ${pair.identity.fingerprint}")
-        return true
-    }
-
-    fun closePairing() {
-        pairing?.close()
-        pairing = null
-        pairingPin = null
-        pairingSas = null
-        pairingSeconds = 0
-        pairingAttempts = 0
-    }
-
-    /** The answer to the pairing request that is on the screen, and to that one only. */
-    fun answerApproval(request: DeviceRequest, accept: Boolean) {
-        val asked = approvalAsked.get() ?: return
-        if (asked.subject !== request) return
-        if (accept && System.currentTimeMillis() - asked.shownAt < READING_MS) return
-        if (!approvalAsked.compareAndSet(asked, null)) return
-        asked.answer.complete(accept)
-        approval = null
-        if (accept) closePairing()
-        refreshDevices()
-    }
-
-    /** The answer to the watch request that is on the screen, and to that one only. */
-    fun answerWatch(request: WatchRequest, accept: Boolean) {
-        val asked = watchAsked.get() ?: return
-        if (asked.subject !== request) return
-        if (accept && System.currentTimeMillis() - asked.shownAt < READING_MS) return
-        if (!watchAsked.compareAndSet(asked, null)) return
-        asked.answer.complete(accept)
-        watchRequest = null
-    }
-
-    /** Whatever is being asked gets a no: used when the transmitter stops. */
-    private fun refuseEverything() {
-        approvalAsked.getAndSet(null)?.answer?.complete(false)
-        watchAsked.getAndSet(null)?.answer?.complete(false)
-        approval = null
-        watchRequest = null
-    }
+    // ----------------------------------------------------------------- T
 
     fun start() {
         if (running) return
-        val instance = ScreenServer(
-            options,
-            onEvent = { message -> post { say(message) } },
-            onStats = { value -> post { stats = value } },
-            onClient = { who ->
-                post {
-                    client = who
-                    if (who == null) {
-                        stats = null
-                        controlled = false
-                    }
-                }
-            },
-            // Looked up for every connection: a pairing opened after Start counts at once.
-            trust = { identity?.let { id -> devices?.let { list -> WfssAccept.Trust(id, list) } } },
-            pairing = { pairing?.takeIf { it.isOpen } },
-            onSas = { sas ->
-                post {
-                    pairingSas = sas
-                    say("verification code shown: compare it with the other device")
-                }
-            },
-            onInput = { live -> post { controlled = live } },
-            approve = { request -> ask(request) },
-            approveWatch = { request -> askWatch(request) }
+        val h = host ?: run {
+            say("sharing needs WFSS: ${hostError ?: "not ready"}")
+            return
+        }
+        val made = ScreenServer(
+            options, h,
+            onEvent = { m -> post { say(m) } },
+            onStats = { s -> post { stats = s } },
+            onControlled = { c -> post { controlled = c } }
         )
-        server = instance
-        instance.start()
-        running = instance.isRunning
-        if (running) refreshLink()
+        server = made
+        running = true
+        Thread({
+            // Whatever goes wrong while preparing is said in the event list,
+            // never lost with the thread.
+            try {
+                made.start()
+            } catch (e: Throwable) {
+                post { say("sharing failed: ${e.javaClass.simpleName}: ${e.message ?: ""}") }
+            }
+        }, "screen-server").apply { isDaemon = true }.start()
     }
 
     fun stop() {
-        refuseEverything()
         server?.stop()
         server = null
         running = false
-        client = null
-        controlled = false
         stats = null
-        closePairing()
-        refreshLink()
+        controlled = false
+        viewers = emptyList()
     }
 
-    /**
-     * One pairing request at a time, and no answer within the time is a no.
-     * A second request while one is on the screen is refused unseen: it
-     * cannot take the place of the one the person is reading.
-     */
-    private fun ask(request: DeviceRequest): Boolean {
-        val asked = Question(request)
-        if (!approvalAsked.compareAndSet(null, asked)) return false
-        post { if (approvalAsked.get() === asked) approval = request }
-        val allowed = runCatching {
-            runBlocking { withTimeoutOrNull(APPROVAL_ANSWER_MS) { asked.answer.await() } } ?: false
-        }.getOrDefault(false)
-        if (approvalAsked.compareAndSet(asked, null)) post { if (approval === request) approval = null }
-        return allowed
+    /** Opens the pairing window of WFAS v3: a code (and QR) or a PIN, 120 s, one pairing. */
+    fun openPairing(pin: Boolean) {
+        host?.openWindow(pin) ?: say("pairing needs WFSS: ${hostError ?: "not ready"}")
     }
 
-    /** No answer within the time is a no: a screen is never shown because nobody was there to refuse. */
-    private fun askWatch(request: WatchRequest): Boolean {
-        val asked = Question(request)
-        if (!watchAsked.compareAndSet(null, asked)) return false
-        post { if (watchAsked.get() === asked) watchRequest = request }
-        val allowed = runCatching {
-            runBlocking { withTimeoutOrNull(WATCH_ANSWER_MS) { asked.answer.await() } } ?: false
-        }.getOrDefault(false)
-        if (watchAsked.compareAndSet(asked, null)) post { if (watchRequest === request) watchRequest = null }
-        return allowed
+    fun closePairing() {
+        host?.closeWindow()
+        window = null
     }
 
-    // ------------------------------------------------------------------
-    // Receiving
-    // ------------------------------------------------------------------
-
-    fun startFinder() {
-        if (finder != null) return
-        finder = Finder { list -> post { found = list } }.also { it.start(deviceName(options), options.port) }
+    /** The answer to the question on the screen, and to that one only. */
+    fun answer(asked: Asked, yes: Boolean) {
+        if (question !== asked) return
+        if (yes && !asked.readable) return
+        question = null
+        host?.answer(asked.q.id, yes)
     }
 
-    fun stopFinder() {
-        finder?.stop()
-        finder = null
-        found = emptyList()
+    /** Yes to a control question, with the three digits the person typed (section 31.2). */
+    fun controlYes(asked: Asked, digits: String): Boolean {
+        if (question !== asked || !asked.readable) return false
+        val code = digits.toIntOrNull()?.takeIf { digits.length == 3 } ?: return false
+        host?.controlYes(code)
+        return true
     }
 
-    /**
-     * Connects to a transmitter. The address must be a number of the local
-     * network: a name is refused before anything is sent. With a PIN the
-     * two devices pair first.
-     */
-    fun receive(
-        address: String,
-        port: Int,
-        pin: String?,
-        intent: ScreenClient.Intent = ScreenClient.Intent.PAIRED,
-        listedAs: String? = null
-    ) {
-        if (receiving) return
-        receiveRefusal = null
-        val target = address.trim()
-        if (Lan.parse(target) == null || !Lan.isLocal(Lan.parse(target))) {
-            say("\"$target\" is not a numeric address of the local network: this program connects nowhere else")
-            return
+    fun controlNo(asked: Asked) {
+        if (question !== asked) return
+        question = null
+        host?.controlNo()
+    }
+
+    fun kick(viewer: WfssViewer) {
+        host?.kick(viewer.id)
+        say("${viewer.name} removed from the viewers")
+    }
+
+    fun stopAll() {
+        host?.stopAll()
+    }
+
+    /** "Stop and revoke": ends the grant and sets the control permission of that pair to never (section 28). */
+    fun stopAndRevoke() {
+        host?.stopAndRevoke()
+    }
+
+    fun reaccept(pair: Int) {
+        host?.reaccept(pair)
+        paused = paused - pair
+    }
+
+    // ----------------------------------------------------------------- R
+
+    fun startBeacons() {
+        beacons = emptyList()
+        host?.beacons(true)
+    }
+
+    fun stopBeacons() {
+        host?.beacons(false)
+    }
+
+    fun pairWithPin(beacon: WfssBeacon, pin: String, guest: Boolean, replaces: Int = -1) {
+        val h = host ?: return
+        if (h.pairWithPin(pin, beacon, guest, replaces)) {
+            clientPairing = ClientPairing(true, guest, "working")
+            say("pairing with ${beacon.name.ifEmpty { "(no name)" }} at ${beacon.address}")
         }
-        if (!pin.isNullOrBlank() && trust() == null) return
+    }
 
-        val instance = ScreenClient(
-            options,
-            identity = { identity },
-            transmitters = { transmitters },
-            ui = object : ScreenClient.Ui {
-                override fun event(message: String) = post { say(message) }
+    fun pairWithCode(code: String, guest: Boolean, replaces: Int = -1) {
+        val h = host ?: return
+        h.pairWithCode(code.trim(), guest, replaces)
+        clientPairing = ClientPairing(false, guest, "waiting")
+        say("pairing with a code: waiting for the window of the other device")
+    }
 
-                override fun confirmSas(sas: String, name: String): Boolean {
-                    val asked = Question(sas)
-                    sasAsked.getAndSet(asked)?.answer?.complete(false)
-                    post {
-                        if (sasAsked.get() === asked) {
-                            confirmSasWith = name
-                            confirmSas = sas
-                        }
-                    }
-                    val matches = runCatching {
-                        runBlocking { withTimeoutOrNull(SAS_ANSWER_MS) { asked.answer.await() } } ?: false
-                    }.getOrDefault(false)
-                    if (sasAsked.compareAndSet(asked, null)) post { if (confirmSas == sas) confirmSas = null }
-                    return matches
-                }
+    fun confirmPairCode(same: Boolean) {
+        host?.confirmPairCode(same)
+        clientPairing = clientPairing?.let { ClientPairing(it.pin, it.guest, if (same) "working" else "failed", it.code) }
+    }
 
-                override fun connected(name: String?, verified: Boolean) = post {
-                    receivingFrom = name
-                    receivingVerified = verified
-                    if (name == null) {
-                        receiving = false
-                        receivingStatus = ""
-                        viewer = null
-                    }
-                }
+    fun cancelClientPairing() {
+        host?.cancelPairing()
+        host?.beacons(false)
+        clientPairing = null
+        beacons = emptyList()
+    }
 
-                override fun view(text: String) = post { receivingStatus = text }
+    fun watch(pair: Int) {
+        val h = host ?: return
+        if (watching != null) return
+        val name = pairs.firstOrNull { it.id == pair }?.name ?: "device"
+        val made = ScreenClient(options, h, pair, name, onEvent = { m -> post { say(m) } }, onClosed = { post { endWatch() } })
+        client = made
+        watching = pair
+        watchStatus = "looking for $name"
+        made.start()
+    }
 
-                override fun paired() = post { refreshDevices() }
+    fun stopWatching() {
+        client?.stop()
+        endWatch()
+    }
 
-                override fun refused(why: String, fingerprint: String?, suspicious: Boolean) = post {
-                    receiveRefusal = ReceiveRefusal(target, port, why, fingerprint, suspicious, listedAs)
-                    say(if (suspicious) "NOT CONNECTED, possible impersonation: $why" else "not connected: $why")
-                }
-            }
+    // ------------------------------------------------------------- pairs
+
+    fun rename(pair: WfssPair, name: String) {
+        host?.rename(pair.id, name.trim())
+    }
+
+    fun remove(pair: WfssPair) {
+        host?.remove(pair.id)
+        say("removed: ${pair.name}")
+    }
+
+    fun answerForget(pair: Int, remove: Boolean) {
+        forgetAsked = null
+        if (remove) host?.remove(pair) else host?.keepPair(pair)
+    }
+
+    fun setPermission(pair: WfssPair, screen: Int, control: Int) {
+        host?.permission(pair.id, screen, control)
+    }
+
+    // ------------------------------------------------------------ storage
+
+    fun storedFiles(): List<StoredFile> {
+        val dir = DesktopArchive.dir()
+        return listOf(
+            StoredFile(Config.file().path, "the settings on these pages (no addresses, names of peers or activity)", Config.file().isFile),
+            StoredFile(
+                File(dir, "archive").path,
+                "the archive of WFSS: the pairs (their keys, chains, permissions and the names you gave them) and the settings of section 6.7, " +
+                    "encrypted with a key kept by ${DesktopArchive.label}",
+                File(dir, "archive").isFile
+            ),
+            StoredFile(File(dir, "archive.lock").path, "the lock that keeps a second copy of the program from opening the archive", File(dir, "archive.lock").isFile)
         )
-        viewer = instance
-        receiving = true
-        receivingStatus = "connecting to $target"
-        instance.connect(target, port, pin?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() }, intent, listedAs)
     }
 
-    /** The person read why the transmitter is not verified and chose to watch it anyway. */
-    fun watchUnverified(refusal: ReceiveRefusal) {
-        if (receiveRefusal !== refusal) return
-        receiveRefusal = null
-        receive(refusal.address, refusal.port, null, ScreenClient.Intent.UNVERIFIED, refusal.listedAs)
-    }
-
-    fun dismissRefusal() {
-        receiveRefusal = null
-    }
-
-    /** The answer to the number that is on the screen, and to that one only. */
-    fun answerSas(sas: String?, matches: Boolean) {
-        val asked = sasAsked.get() ?: return
-        if (sas != null && asked.subject != sas) return
-        if (matches && System.currentTimeMillis() - asked.shownAt < READING_MS) return
-        if (!sasAsked.compareAndSet(asked, null)) return
-        asked.answer.complete(matches)
-        confirmSas = null
-    }
-
-    fun stopReceiving() {
-        answerSas(null, false)
-        viewer?.disconnect()
-    }
-
-    // ------------------------------------------------------------------
-    // What is stored
-    // ------------------------------------------------------------------
-
-    fun storedFiles(): List<StoredFile> = listOf(
-        StoredFile(Config.file().path, "the settings on these pages", Config.file().isFile),
-        StoredFile(
-            Config.identityFile().path,
-            "the key that identifies this PC to devices it paired with, " +
-                (identity?.protectedBy?.let { "sealed by $it" } ?: DesktopVault.current?.let { "to be sealed by ${it.label}" } ?: "not sealed: no keystore of this system is reachable"),
-            Config.identityFile().isFile
-        ),
-        StoredFile(Config.devicesFile().path, "receivers that paired with this PC: key and name", Config.devicesFile().isFile),
-        StoredFile(Config.transmittersFile().path, "transmitters this PC paired with: key and name", Config.transmittersFile().isFile)
-    )
-
-    /** Forgets every paired device and the identity of this PC, and removes the settings file. */
+    /** Erases every pair, the key of the archive and the settings. Every device will have to pair again. */
     fun eraseEverything() {
         stop()
-        stopReceiving()
-        // A pairing still in flight holds these lists: after this they no
-        // longer write, so nothing deleted here can come back.
-        devices?.retire()
-        transmitters?.retire()
-        identity = null
-        devices = null
-        transmitters = null
-        deviceList = emptyList()
-        transmitterList = emptyList()
-        val clean = Config.eraseAll()
+        stopWatching()
+        host?.stop()
+        host = null
+        hostReady = false
+        pairs = emptyList()
+        val dir = DesktopArchive.dir()
+        var clean = true
+        for (name in listOf("archive", "archive.key")) {
+            val f = File(dir, name)
+            if (f.exists() && !overwriteAndDelete(f)) clean = false
+        }
+        DesktopArchive.forget()
+        if (!Config.eraseAll()) clean = false
         options = Options()
         log.clear()
-        say(if (clean) "everything this program had stored was deleted" else "some files could not be deleted: check ${Config.file().parent}")
-        refreshLink()
+        say(if (clean) "everything this program had stored was deleted" else "some files could not be deleted: check ${dir.path}")
+        hostError = null
+        linksSent = null
+        startHost()
+    }
+
+    private fun overwriteAndDelete(f: File): Boolean {
+        runCatching {
+            val size = f.length().coerceAtMost(1L shl 20).toInt()
+            java.io.RandomAccessFile(f, "rw").use { raw ->
+                raw.write(ByteArray(size))
+                raw.fd.sync()
+            }
+        }
+        return f.delete()
+    }
+
+    /** The files of the previous protocol (WSS identity and device lists) are not used any more: they go. */
+    private fun sweepOldFiles() {
+        val gone = Config.oldFiles().filter { it.exists() && overwriteAndDelete(it) }
+        if (gone.isNotEmpty()) say("the files of the previous protocol were deleted: pair your devices again")
     }
 
     fun shutdown() {
         stop()
-        stopReceiving()
-        stopFinder()
+        stopWatching()
+        host?.stop()
+        host = null
     }
 
     private fun post(block: () -> Unit) {
         scope.launch { block() }
     }
 }
-
-/** A connection that was not opened, as shown on the Watch page. */
-class ReceiveRefusal(
-    val address: String,
-    val port: Int,
-    val why: String,
-    /** The identity that answered, when it sent one. */
-    val fingerprint: String?,
-    /** Looks like someone answering in place of a paired transmitter. */
-    val suspicious: Boolean,
-    val listedAs: String?
-)

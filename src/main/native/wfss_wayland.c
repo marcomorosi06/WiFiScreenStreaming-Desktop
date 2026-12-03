@@ -36,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -367,7 +368,40 @@ static char *session_bus_address(void) {
     return address;
 }
 
-static Portal *portal_open(int with_input, const char *restore, int generation) {
+/*
+ * xdg-desktop-portal identifies the program that calls it by opening
+ * /proc/<pid>/root (a Flatpak or a Snap is told apart that way). A process
+ * that is not dumpable, as the host of WFSS makes this one (section 0.2),
+ * has those files owned by root, and the portal refuses it with
+ * "Unable to open /proc/<pid>/root". So the process is dumpable again from
+ * the moment the connection to the portal is made until CreateSession has
+ * answered: the portal identifies a caller once per connection and keeps
+ * the answer. Core dumps stay off the whole time (RLIMIT_CORE 0). Declared
+ * in DEVIATIONS.md.
+ */
+static pthread_mutex_t identify_lock = PTHREAD_MUTEX_INITIALIZER;
+static int identify_count = 0;
+static int identify_was = 1;
+
+static void identify_begin(void) {
+    pthread_mutex_lock(&identify_lock);
+    if (identify_count++ == 0) {
+        identify_was = prctl(PR_GET_DUMPABLE, 0, 0, 0, 0);
+        if (identify_was == 0) (void) prctl(PR_SET_DUMPABLE, 1, 0, 0, 0);
+    }
+    pthread_mutex_unlock(&identify_lock);
+}
+
+static void identify_end(void) {
+    pthread_mutex_lock(&identify_lock);
+    if (identify_count > 0 && --identify_count == 0 && identify_was == 0) {
+        (void) prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
+    }
+    pthread_mutex_unlock(&identify_lock);
+}
+
+static Portal *portal_open(int with_input, const char *restore, int generation, unsigned persist) {
+    int identifying = 0;
     if (cancelled(generation)) {
         set_error("cancelled");
         return NULL;
@@ -391,6 +425,8 @@ static Portal *portal_open(int with_input, const char *restore, int generation) 
     g_main_context_push_thread_default(p->context);
 
     GError *error = NULL;
+    identify_begin();
+    identifying = 1;
     char *address = session_bus_address();
     if (address == NULL) {
         set_error("no D-Bus session bus (DBUS_SESSION_BUS_ADDRESS is not set and $XDG_RUNTIME_DIR/bus does not exist)");
@@ -461,6 +497,9 @@ static Portal *portal_open(int with_input, const char *restore, int generation) 
             p->bus, PORTAL_NAME, SESSION, "Closed", p->session_path, NULL, G_DBUS_SIGNAL_FLAGS_NONE,
             on_closed, p, NULL);
     }
+    /* The portal knows who this is now: not dumpable again. */
+    identify_end();
+    identifying = 0;
 
     /* SelectDevices, on a RemoteDesktop session only and before the sources */
     if (with_input) {
@@ -470,7 +509,7 @@ static Portal *portal_open(int with_input, const char *restore, int generation) 
         add_token_options(&options, token);
         g_variant_builder_add(&options, "{sv}", "types", g_variant_new_uint32(3));
         if (remote_version >= 2) {
-            g_variant_builder_add(&options, "{sv}", "persist_mode", g_variant_new_uint32(1));
+            g_variant_builder_add(&options, "{sv}", "persist_mode", g_variant_new_uint32(persist));
             if (restore != NULL && restore[0] != '\0') {
                 g_variant_builder_add(&options, "{sv}", "restore_token", g_variant_new_string(restore));
             }
@@ -495,7 +534,7 @@ static Portal *portal_open(int with_input, const char *restore, int generation) 
             g_variant_builder_add(&options, "{sv}", "cursor_mode", g_variant_new_uint32(2));
         }
         if (!with_input && cast_version >= 4) {
-            g_variant_builder_add(&options, "{sv}", "persist_mode", g_variant_new_uint32(1));
+            g_variant_builder_add(&options, "{sv}", "persist_mode", g_variant_new_uint32(persist));
             if (restore != NULL && restore[0] != '\0') {
                 g_variant_builder_add(&options, "{sv}", "restore_token", g_variant_new_string(restore));
             }
@@ -587,6 +626,7 @@ static Portal *portal_open(int with_input, const char *restore, int generation) 
     return p;
 
 fail:
+    if (identifying) identify_end();
     g_main_context_pop_thread_default(p->context);
     portal_free(p);
     return NULL;
@@ -873,7 +913,7 @@ JNIEXPORT void JNICALL Java_WaylandNative_nativeCancel(JNIEnv *env, jclass type)
 }
 
 JNIEXPORT jlong JNICALL Java_WaylandNative_nativeOpen(JNIEnv *env, jclass type, jboolean with_input,
-                                                      jstring restore, jint generation) {
+                                                      jstring restore, jint generation, jint persist) {
     (void) type;
     const char *token = NULL;
     char *copy = NULL;
@@ -884,7 +924,9 @@ JNIEXPORT jlong JNICALL Java_WaylandNative_nativeOpen(JNIEnv *env, jclass type, 
         (*env)->ReleaseStringUTFChars(env, restore, token);
     }
     set_error("");
-    Portal *p = portal_open(with_input == JNI_TRUE, copy, generation);
+    /* persist_mode: 1 for the screen of a sharing (this run only), 0 for the
+     * RemoteDesktop session of a grant of control (WFSS section 31.1). */
+    Portal *p = portal_open(with_input == JNI_TRUE, copy, generation, persist == 0 ? 0u : 1u);
     if (copy != NULL) {
         explicit_bzero(copy, strlen(copy));
         free(copy);
@@ -1057,6 +1099,52 @@ JNIEXPORT void JNICALL Java_WaylandNative_nativeKeysym(JNIEnv *env, jclass type,
            g_variant_new("(o@a{sv}iu)", p->session_path, empty_options(), keysym, down == JNI_TRUE ? 1u : 0u));
 }
 
+/* A key by its evdev code, as WFSS-control gives it (section 33.4). */
+JNIEXPORT void JNICALL Java_WaylandNative_nativeKeycode(JNIEnv *env, jclass type, jlong handle, jint keycode,
+                                                        jboolean down) {
+    (void) env; (void) type;
+    Portal *p = portal_of(handle);
+    if (p == NULL || keycode <= 0 || keycode > 767) return;
+    notify(p, "NotifyKeyboardKeycode",
+           g_variant_new("(o@a{sv}iu)", p->session_path, empty_options(), keycode, down == JNI_TRUE ? 1u : 0u));
+}
+
+/*
+ * Smooth scrolling in pixels, positive down and right (NotifyPointerAxis),
+ * as a touchpad gives it; finish marks the end of the series, when the
+ * fingers are up.
+ */
+JNIEXPORT void JNICALL Java_WaylandNative_nativeAxisSmooth(JNIEnv *env, jclass type, jlong handle, jdouble dx,
+                                                           jdouble dy, jboolean finish) {
+    (void) env; (void) type;
+    Portal *p = portal_of(handle);
+    if (p == NULL) return;
+    if (dx != dx || dy != dy) return;
+    if (dx > 4000.0) dx = 4000.0;
+    if (dx < -4000.0) dx = -4000.0;
+    if (dy > 4000.0) dy = 4000.0;
+    if (dy < -4000.0) dy = -4000.0;
+    GVariantBuilder options;
+    g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
+    if (finish == JNI_TRUE) g_variant_builder_add(&options, "{sv}", "finish", g_variant_new_boolean(TRUE));
+    notify(p, "NotifyPointerAxis",
+           g_variant_new("(o@a{sv}dd)", p->session_path, g_variant_builder_end(&options), dx, dy));
+}
+
+/* Whole notches on one axis: 0 vertical, 1 horizontal. */
+JNIEXPORT void JNICALL Java_WaylandNative_nativeAxisDiscrete(JNIEnv *env, jclass type, jlong handle, jint axis,
+                                                             jint steps) {
+    (void) env; (void) type;
+    Portal *p = portal_of(handle);
+    if (p == NULL || steps == 0) return;
+    int count = steps > 0 ? steps : -steps;
+    if (count > 16) count = 16;
+    for (int i = 0; i < count; i++) {
+        notify(p, "NotifyPointerAxisDiscrete",
+               g_variant_new("(o@a{sv}ui)", p->session_path, empty_options(), axis == 1 ? 1u : 0u, steps > 0 ? 1 : -1));
+    }
+}
+
 JNIEXPORT void JNICALL Java_WaylandNative_nativeClose(JNIEnv *env, jclass type, jlong handle) {
     (void) env; (void) type;
     portal_free(portal_of(handle));
@@ -1138,30 +1226,204 @@ JNIEXPORT void JNICALL Java_WaylandNative_nativeCloseNotification(JNIEnv *env, j
 }
 
 /* ------------------------------------------------------------------------
- * Secret Service: a wrapping key for the identity key at rest
+ * The lock of the screen (condition 4 of section 31.1): the LockedHint of
+ * the logind session of this user's desktop, which GNOME, KDE Plasma and
+ * the other desktops that lock through logind keep up to date. 1 locked,
+ * 0 not locked, -1 not known (no logind, no session: see DEVIATIONS.md).
+ * The system bus has a fixed address: nothing here can reach X11.
  *
- * The identity key of the program is sealed with a random key kept by the
- * desktop's keyring (GNOME Keyring, KWallet), which stores it encrypted
- * with the login password. libsecret finds the session bus on its own:
- * it is only used when the address is in the environment, so it can never
+ * The session is found in this order:
+ * 1. the session of this process (GetSessionByPID);
+ * 2. the session named by XDG_SESSION_ID, if it belongs to this user;
+ * 3. the graphical session of this user (the Display property of the
+ *    user in logind).
+ * The first one alone is not enough: GNOME and KDE start programs in
+ * scopes of the user manager (systemd --user), outside every session, and
+ * a program started from an IDE or from a Gradle daemon is there too.
+ * --------------------------------------------------------------------- */
+
+static GDBusConnection *lock_bus = NULL;
+static char *lock_session = NULL;
+static char lock_error[256] = "";
+static pthread_mutex_t lock_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+#define LOGIND "org.freedesktop.login1"
+
+static void lock_note(const char *what, const GError *error) {
+    snprintf(lock_error, sizeof(lock_error), "%s%s%s", what,
+             error != NULL ? ": " : "", error != NULL ? error->message : "");
+}
+
+/* A property of a logind object, or NULL. */
+static GVariant *lock_property(const char *path, const char *iface, const char *name, GError **error) {
+    GVariant *reply = g_dbus_connection_call_sync(
+        lock_bus, LOGIND, path, "org.freedesktop.DBus.Properties", "Get",
+        g_variant_new("(ss)", iface, name), G_VARIANT_TYPE("(v)"),
+        G_DBUS_CALL_FLAGS_NONE, 2000, NULL, error);
+    if (reply == NULL) return NULL;
+    GVariant *value = NULL;
+    g_variant_get(reply, "(v)", &value);
+    g_variant_unref(reply);
+    return value;
+}
+
+/* The object path returned by a method of the logind manager, or NULL. */
+static char *lock_manager_path(const char *method, GVariant *args, GError **error) {
+    GVariant *reply = g_dbus_connection_call_sync(
+        lock_bus, LOGIND, "/org/freedesktop/login1", "org.freedesktop.login1.Manager",
+        method, args, G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NONE, 2000, NULL, error);
+    if (reply == NULL) return NULL;
+    const char *path = NULL;
+    g_variant_get(reply, "(&o)", &path);
+    char *out = path != NULL ? g_strdup(path) : NULL;
+    g_variant_unref(reply);
+    return out;
+}
+
+/* 1 when the session at path belongs to this user. */
+static int lock_session_is_mine(const char *path) {
+    GVariant *user = lock_property(path, "org.freedesktop.login1.Session", "User", NULL);
+    if (user == NULL) return 0;
+    int mine = 0;
+    if (g_variant_is_of_type(user, G_VARIANT_TYPE("(uo)"))) {
+        guint32 uid = 0;
+        g_variant_get(user, "(u&o)", &uid, NULL);
+        mine = uid == (guint32) getuid();
+    }
+    g_variant_unref(user);
+    return mine;
+}
+
+static int lock_prepare(void) {
+    if (lock_bus != NULL && lock_session != NULL) return 1;
+    GError *error = NULL;
+    if (lock_bus == NULL) {
+        lock_bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, &error);
+        if (lock_bus == NULL) {
+            lock_note("no system bus", error);
+            g_clear_error(&error);
+            return 0;
+        }
+    }
+    /* 1. The session of this process. */
+    char *path = lock_manager_path("GetSessionByPID", g_variant_new("(u)", (guint32) getpid()), &error);
+    g_clear_error(&error);
+    /* 2. XDG_SESSION_ID, when it is a session of this user. */
+    const char *id = getenv("XDG_SESSION_ID");
+    if (path == NULL && id != NULL && id[0] != '\0') {
+        path = lock_manager_path("GetSession", g_variant_new("(s)", id), &error);
+        g_clear_error(&error);
+        if (path != NULL && !lock_session_is_mine(path)) {
+            g_free(path);
+            path = NULL;
+        }
+    }
+    /* 3. The graphical session of this user. */
+    if (path == NULL) {
+        char *user = lock_manager_path("GetUser", g_variant_new("(u)", (guint32) getuid()), &error);
+        if (user == NULL) {
+            lock_note("logind does not know this user", error);
+            g_clear_error(&error);
+            return 0;
+        }
+        GVariant *display = lock_property(user, "org.freedesktop.login1.User", "Display", &error);
+        g_free(user);
+        if (display == NULL) {
+            lock_note("logind gives no graphical session for this user", error);
+            g_clear_error(&error);
+            return 0;
+        }
+        if (g_variant_is_of_type(display, G_VARIANT_TYPE("(so)"))) {
+            const char *p = NULL;
+            g_variant_get(display, "(&s&o)", NULL, &p);
+            if (p != NULL && strcmp(p, "/") != 0) path = g_strdup(p);
+        }
+        g_variant_unref(display);
+        if (path == NULL) {
+            lock_note("this user has no graphical session in logind", NULL);
+            return 0;
+        }
+    }
+    lock_session = path;
+    return 1;
+}
+
+JNIEXPORT jint JNICALL Java_WaylandNative_nativeScreenLocked(JNIEnv *env, jclass type) {
+    (void) env;
+    (void) type;
+    jint locked = -1;
+    pthread_mutex_lock(&lock_mutex);
+    if (lock_prepare()) {
+        GError *error = NULL;
+        GVariant *value = lock_property(lock_session, "org.freedesktop.login1.Session", "LockedHint", &error);
+        if (value != NULL && g_variant_is_of_type(value, G_VARIANT_TYPE_BOOLEAN)) {
+            locked = g_variant_get_boolean(value) ? 1 : 0;
+            lock_error[0] = '\0';
+        } else {
+            lock_note("the session has no LockedHint", error);
+            /* The session may have ended: find it again next time. */
+            g_free(lock_session);
+            lock_session = NULL;
+        }
+        if (value != NULL) g_variant_unref(value);
+        g_clear_error(&error);
+    }
+    pthread_mutex_unlock(&lock_mutex);
+    return locked;
+}
+
+/* Why the last nativeScreenLocked gave -1, or an empty string. */
+JNIEXPORT jstring JNICALL Java_WaylandNative_nativeScreenLockError(JNIEnv *env, jclass type) {
+    (void) type;
+    char copy[sizeof(lock_error)];
+    pthread_mutex_lock(&lock_mutex);
+    memcpy(copy, lock_error, sizeof(copy));
+    pthread_mutex_unlock(&lock_mutex);
+    copy[sizeof(copy) - 1] = '\0';
+    /* GError messages may hold bytes outside ASCII: keep printable ASCII only. */
+    for (char *c = copy; *c != '\0'; c++) {
+        if ((unsigned char) *c < 0x20 || (unsigned char) *c > 0x7e) *c = '?';
+    }
+    return (*env)->NewStringUTF(env, copy);
+}
+
+/* ------------------------------------------------------------------------
+ * Secret Service: the archive key of WFSS (section 6.2)
+ *
+ * K_arch is one secret item of the default collection, found by the
+ * attributes "application" (the identifier of the application) and
+ * "wfss-item" = "archive-key-1", with the content type
+ * application/octet-stream. libsecret finds the session bus on its own: it
+ * is only used when the address is in the environment, so it can never
  * fall back to an X11 autolaunch.
  * --------------------------------------------------------------------- */
 
 #ifdef WFSS_HAVE_LIBSECRET
 #include <libsecret/secret.h>
 
-static const SecretSchema *identity_schema(void) {
+#define WFSS_APPLICATION_ID "com.cuscus.wifiscreenstreaming"
+
+static const SecretSchema *archive_schema(void) {
     static SecretSchema schema;
     static int ready = 0;
     if (!ready) {
         memset(&schema, 0, sizeof(schema));
-        schema.name = "org.wifiscreenstreaming.Identity";
-        schema.flags = SECRET_SCHEMA_NONE;
-        schema.attributes[0].name = "purpose";
+        schema.name = "org.wifiscreenstreaming.ArchiveKey";
+        schema.flags = SECRET_SCHEMA_DONT_MATCH_NAME;
+        schema.attributes[0].name = "application";
         schema.attributes[0].type = SECRET_SCHEMA_ATTRIBUTE_STRING;
+        schema.attributes[1].name = "wfss-item";
+        schema.attributes[1].type = SECRET_SCHEMA_ATTRIBUTE_STRING;
         ready = 1;
     }
     return &schema;
+}
+
+static GHashTable *archive_attributes(void) {
+    GHashTable *a = g_hash_table_new(g_str_hash, g_str_equal);
+    g_hash_table_insert(a, (gpointer) "application", (gpointer) WFSS_APPLICATION_ID);
+    g_hash_table_insert(a, (gpointer) "wfss-item", (gpointer) "archive-key-1");
+    return a;
 }
 
 static int secret_bus_ready(void) {
@@ -1170,28 +1432,25 @@ static int secret_bus_ready(void) {
 }
 #endif
 
-JNIEXPORT jbyteArray JNICALL Java_WaylandNative_nativeSecretLoad(JNIEnv *env, jclass type) {
+/* The archive key, 32 bytes, or NULL when the Secret Service or the item is missing. */
+JNIEXPORT jbyteArray JNICALL Java_WaylandNative_nativeArchiveKeyLoad(JNIEnv *env, jclass type) {
     (void) type;
 #ifdef WFSS_HAVE_LIBSECRET
     if (!secret_bus_ready()) return NULL;
     GError *error = NULL;
-    gchar *text = secret_password_lookup_sync(identity_schema(), NULL, &error, "purpose", "identity-wrap", NULL);
-    if (text == NULL) {
-        g_clear_error(&error);
-        return NULL;
-    }
+    GHashTable *attributes = archive_attributes();
+    SecretValue *value = secret_service_lookup_sync(NULL, archive_schema(), attributes, NULL, &error);
+    g_hash_table_unref(attributes);
+    g_clear_error(&error);
+    if (value == NULL) return NULL;
     gsize length = 0;
-    guchar *raw = g_base64_decode(text, &length);
-    secret_password_free(text);
+    const gchar *raw = secret_value_get(value, &length);
     jbyteArray result = NULL;
-    if (raw != NULL && length > 0 && length <= 4096) {
-        result = (*env)->NewByteArray(env, (jsize) length);
-        if (result != NULL) (*env)->SetByteArrayRegion(env, result, 0, (jsize) length, (const jbyte *) raw);
+    if (raw != NULL && length == 32) {
+        result = (*env)->NewByteArray(env, 32);
+        if (result != NULL) (*env)->SetByteArrayRegion(env, result, 0, 32, (const jbyte *) raw);
     }
-    if (raw != NULL) {
-        explicit_bzero(raw, length);
-        g_free(raw);
-    }
+    secret_value_unref(value);
     return result;
 #else
     (void) env;
@@ -1199,36 +1458,38 @@ JNIEXPORT jbyteArray JNICALL Java_WaylandNative_nativeSecretLoad(JNIEnv *env, jc
 #endif
 }
 
-JNIEXPORT jboolean JNICALL Java_WaylandNative_nativeSecretStore(JNIEnv *env, jclass type, jbyteArray value) {
+/* Stores the archive key (32 bytes) as a new item; true when the keyring took it. */
+JNIEXPORT jboolean JNICALL Java_WaylandNative_nativeArchiveKeyStore(JNIEnv *env, jclass type, jbyteArray key) {
     (void) type;
 #ifdef WFSS_HAVE_LIBSECRET
-    if (!secret_bus_ready() || value == NULL) return JNI_FALSE;
-    jsize count = (*env)->GetArrayLength(env, value);
-    if (count <= 0 || count > 4096) return JNI_FALSE;
-    guchar buffer[4096];
-    (*env)->GetByteArrayRegion(env, value, 0, count, (jbyte *) buffer);
-    gchar *text = g_base64_encode(buffer, (gsize) count);
-    explicit_bzero(buffer, (size_t) count);
+    if (!secret_bus_ready() || key == NULL) return JNI_FALSE;
+    if ((*env)->GetArrayLength(env, key) != 32) return JNI_FALSE;
+    guchar buffer[32];
+    (*env)->GetByteArrayRegion(env, key, 0, 32, (jbyte *) buffer);
+    SecretValue *value = secret_value_new((const gchar *) buffer, 32, "application/octet-stream");
+    explicit_bzero(buffer, sizeof(buffer));
     GError *error = NULL;
-    gboolean ok = secret_password_store_sync(identity_schema(), SECRET_COLLECTION_DEFAULT,
-                                             "WiFi Screen Streaming identity key", text, NULL, &error,
-                                             "purpose", "identity-wrap", NULL);
-    explicit_bzero(text, strlen(text));
-    g_free(text);
+    GHashTable *attributes = archive_attributes();
+    gboolean ok = secret_service_store_sync(NULL, archive_schema(), attributes, SECRET_COLLECTION_DEFAULT,
+                                            "WiFi Screen Streaming archive key", value, NULL, &error);
+    g_hash_table_unref(attributes);
+    secret_value_unref(value);
     g_clear_error(&error);
     return ok ? JNI_TRUE : JNI_FALSE;
 #else
     (void) env;
-    (void) value;
+    (void) key;
     return JNI_FALSE;
 #endif
 }
 
-JNIEXPORT void JNICALL Java_WaylandNative_nativeSecretClear(JNIEnv *env, jclass type) {
+JNIEXPORT void JNICALL Java_WaylandNative_nativeArchiveKeyClear(JNIEnv *env, jclass type) {
     (void) env;
     (void) type;
 #ifdef WFSS_HAVE_LIBSECRET
     if (!secret_bus_ready()) return;
-    secret_password_clear_sync(identity_schema(), NULL, NULL, "purpose", "identity-wrap", NULL);
+    GHashTable *attributes = archive_attributes();
+    secret_service_clear_sync(NULL, archive_schema(), attributes, NULL, NULL);
+    g_hash_table_unref(attributes);
 #endif
 }

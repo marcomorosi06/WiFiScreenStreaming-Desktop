@@ -1,3 +1,4 @@
+import java.security.MessageDigest
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 
 plugins {
@@ -84,10 +85,6 @@ dependencies {
     // longer brings it along. Same version as the core module; the
     // coroutines BOM in its metadata keeps the two aligned.
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:$coroutinesVersion")
-    implementation("org.jmdns:jmdns:3.5.9")
-    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
-    // JmDNS logs through slf4j: the no-op binding makes sure nothing is logged anywhere.
-    implementation("org.slf4j:slf4j-nop:2.0.17")
 }
 
 kotlin {
@@ -311,30 +308,142 @@ tasks.matching { it.name == "run" }.configureEach {
     if (this is JavaExec) standardInput = System.`in`
 }
 
-val checkCrypto by tasks.registering(JavaExec::class) {
-    group = "verification"
-    description = "Check the cryptographic layer of the input protocol"
-    dependsOn("compileKotlin")
-    classpath = sourceSets["main"].runtimeClasspath
-    mainClass.set("WssCryptoCheckKt")
+/*
+ * The protocol: WFSS and WFSS-control on WFAS v3, from the bundle in wfss/
+ * (specification and reference implementation), used unmodified. Every file
+ * of the bundle is checked against wfss.sha256 before it is built: a
+ * changed, missing or extra file stops the build. native/wfss-host drives
+ * it and is built with cargo for this machine; the library goes into the
+ * resources with the other native libraries.
+ */
+/**
+ * Fails unless wfss/ is exactly the published bundle. A task class of its
+ * own: it reads only its inputs, so it keeps working with the configuration
+ * cache.
+ */
+abstract class CheckWfssBundle : DefaultTask() {
+    @get:InputFile
+    abstract val manifest: RegularFileProperty
+
+    @get:InputDirectory
+    abstract val bundle: DirectoryProperty
+
+    @get:Input
+    abstract val prefix: Property<String>
+
+    @TaskAction
+    fun check() {
+        val root = bundle.get().asFile
+        val expected = manifest.get().asFile.readLines().filter { it.isNotBlank() }.associate {
+            it.substring(64).trimStart(' ', '*') to it.substring(0, 64)
+        }
+        val present = root.walkTopDown().filter { it.isFile }
+            .map { prefix.get() + "/" + it.relativeTo(root).invariantSeparatorsPath }.toSet()
+        val missing = expected.keys - present
+        val extra = present - expected.keys
+        if (missing.isNotEmpty() || extra.isNotEmpty()) {
+            throw GradleException("wfss/ is not the published bundle: missing $missing, extra $extra")
+        }
+        for ((name, hash) in expected) {
+            val f = File(root, name.removePrefix(prefix.get() + "/"))
+            val md = MessageDigest.getInstance("SHA-256")
+            f.inputStream().use { input ->
+                val buf = ByteArray(65536)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            val got = md.digest().joinToString("") { b: Byte -> "%02x".format(b) }
+            if (got != hash) throw GradleException("wfss/ is not the published bundle: $name changed")
+        }
+    }
 }
 
-val checkHandshake by tasks.registering(JavaExec::class) {
+val checkWfssBundle by tasks.registering(CheckWfssBundle::class) {
     group = "verification"
-    description = "Check the handshake, pairing and remembered devices"
-    dependsOn("compileKotlin")
-    classpath = sourceSets["main"].runtimeClasspath
-    mainClass.set("WssHandshakeCheckKt")
+    description = "Check that the WFSS bundle in wfss/ is exactly the published one (wfss.sha256)"
+    manifest.set(file("wfss.sha256"))
+    bundle.set(file("wfss"))
+    prefix.set("wfss")
 }
 
-val checkWfss by tasks.registering(JavaExec::class) {
+/**
+ * cargo: -Pcargo, $CARGO, the PATH, $CARGO_HOME/bin, ~/.cargo/bin. An IDE
+ * started from the desktop does not read the shell profile that puts
+ * ~/.cargo/bin on the PATH, so that place is looked at too. When nothing is
+ * found the name is left as it is, and the build says so when it runs.
+ */
+fun findCargo(): String {
+    (findProperty("cargo") as String?)?.takeIf { it.isNotBlank() }?.let { return it }
+    val windows = System.getProperty("os.name").lowercase().contains("windows")
+    val name = if (windows) "cargo.exe" else "cargo"
+    val candidates = ArrayList<File>()
+    System.getenv("CARGO")?.takeIf { it.isNotBlank() }?.let { candidates += File(it) }
+    (System.getenv("PATH") ?: "").split(File.pathSeparatorChar).filter { it.isNotBlank() }
+        .forEach { candidates += File(it, name) }
+    System.getenv("CARGO_HOME")?.takeIf { it.isNotBlank() }?.let { candidates += File(it, "bin/$name") }
+    candidates += File(System.getProperty("user.home"), ".cargo/bin/$name")
+    return candidates.firstOrNull { it.isFile && it.canExecute() }?.absolutePath ?: "cargo"
+}
+
+val cargoHost = findCargo()
+
+/** The message when cargo is nowhere: said before the build starts it, instead of "could not start 'cargo'". */
+val cargoMissing: String? = if (File(cargoHost).isAbsolute || (findProperty("cargo") as String?)?.isNotBlank() == true) null else
+    "cargo was not found, and the protocol library (native/wfss-host) is built with it.\n" +
+        "Install Rust 1.97 or later with rustup (https://rustup.rs):\n" +
+        "  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh\n" +
+        "then open a new terminal (or stop the Gradle daemon: ./gradlew --stop), or point to cargo with -Pcargo=/path/to/cargo."
+// rustc and the rustup proxies live next to cargo.
+val cargoPath = File(cargoHost).parentFile?.absolutePath?.let { it + File.pathSeparator + (System.getenv("PATH") ?: "") }
+    ?: (System.getenv("PATH") ?: "")
+val hostDir = file("native/wfss-host")
+val hostTarget = layout.buildDirectory.dir("wfss-host").get().asFile
+
+val buildWfssHost by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Build native/wfss-host (the protocol) with cargo"
+    dependsOn(checkWfssBundle)
+    inputs.dir("native/wfss-host/src")
+    inputs.file("native/wfss-host/Cargo.toml")
+    inputs.file("native/wfss-host/Cargo.lock")
+    inputs.dir("wfss/crates")
+    outputs.dir(hostTarget)
+    workingDir = hostDir
+    environment("CARGO_TARGET_DIR", hostTarget.absolutePath)
+    doFirst { cargoMissing?.let { throw GradleException(it) } }
+    environment("PATH", cargoPath)
+    // Windows: the GNU toolchain, whose cc and ar build WFAS v3 as its build.rs expects.
+    commandLine(cargoHost, "build", "--release", "--locked")
+}
+
+val copyWfssHost by tasks.registering(Copy::class) {
+    group = "build"
+    description = "Copy the protocol library into the resources"
+    dependsOn(buildWfssHost)
+    from(File(hostTarget, "release")) {
+        include("libwfss_host.so", "libwfss_host.dylib", "wfss_host.dll")
+    }
+    into(nativeResDir)
+}
+
+tasks.named("processResources") {
+    dependsOn(copyWfssHost)
+}
+
+val checkWfssHost by tasks.registering(Exec::class) {
     group = "verification"
-    description = "Check WFSS v1: wire format, media keys, reassembly, congestion, adaptation, whole sessions over a lossy relay"
-    dependsOn("compileKotlin")
-    classpath = sourceSets["main"].runtimeClasspath
-    mainClass.set("WfssCheckKt")
+    description = "Unit tests of native/wfss-host (the end-to-end test needs network namespaces: tools/netns_setup.py)"
+    dependsOn(checkWfssBundle)
+    workingDir = hostDir
+    environment("CARGO_TARGET_DIR", hostTarget.absolutePath)
+    doFirst { cargoMissing?.let { throw GradleException(it) } }
+    environment("PATH", cargoPath)
+    commandLine(cargoHost, "test", "--locked")
 }
 
 tasks.named("check") {
-    dependsOn(checkCrypto, checkHandshake, checkWfss)
+    dependsOn(checkWfssBundle, checkWfssHost)
 }

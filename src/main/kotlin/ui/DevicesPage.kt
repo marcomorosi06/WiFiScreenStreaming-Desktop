@@ -14,6 +14,7 @@
  * See the Licence for the specific language governing permissions and
  * limitations under the Licence.
  */
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -38,6 +39,8 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -53,141 +56,137 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
+
 /*
  * Module: ui/devices
  *
- * The two lists of paired devices: those that may connect to this PC, and
- * the transmitters this PC paired with to watch them. On the right the
- * selected one, with rename (only names this PC gave) and remove.
+ * The pairs of WFAS v3 this PC has, one list: every pair works in both
+ * directions (this PC may watch the other device and the other device may
+ * watch this PC, each with its own chain, section 11.1). For each: the
+ * pair code, which both devices show, the name given here, what it may do
+ * here (screen: never, ask, always; control: never, ask), and remove.
  */
-
-/** A device of one of the two lists, and which list. */
-private data class Picked(val device: Device, val transmitter: Boolean)
 
 @Composable
 fun DevicesPage(state: AppState) {
-    var picked by remember { mutableStateOf<Picked?>(null) }
-    LaunchedEffect(Unit) { state.refreshDevices() }
-    // Removed from its list: nothing is selected any more.
-    val shown = picked?.takeIf { (if (it.transmitter) state.transmitterList else state.deviceList).contains(it.device) }
-
+    var picked by remember { mutableStateOf<Int?>(null) }
+    val shown = state.pairs.firstOrNull { it.id == picked } ?: state.pairs.firstOrNull()
     TwoPanes(
         list = {
-            PaneTitle("Paired devices", "${state.deviceList.size + state.transmitterList.size} in all")
-            Overline("May connect to this PC")
-            for (device in state.deviceList) {
-                ListRow(
-                    title = device.name,
-                    detail = device.fingerprint,
-                    monoDetail = true,
-                    selected = shown == Picked(device, false),
-                    onClick = { picked = Picked(device, false) },
-                    leading = { Avatar(device.name) }
-                )
+            PaneTitle("Paired devices", "${state.pairs.count { !it.guest }} paired" + state.pairs.count { it.guest }.let { if (it > 0) ", $it guests" else "" })
+            Spacer(Modifier.height(6.dp))
+            if (state.pairs.isEmpty()) {
+                Hint("No device yet. Pair one from Share (this PC shows a code or a PIN) or from Watch (this PC types it).")
             }
-            PairRow(state)
-            Overline("This PC paired with")
-            if (state.transmitterList.isEmpty()) Hint("None. A transmitter appears here after this PC paired with it from Watch.")
-            for (device in state.transmitterList) {
+            for (p in state.pairs) {
                 ListRow(
-                    title = device.name,
-                    detail = device.fingerprint,
-                    monoDetail = true,
-                    selected = shown == Picked(device, true),
-                    onClick = { picked = Picked(device, true) },
-                    leading = { Avatar(device.name) }
+                    title = p.name.ifEmpty { "(no name)" },
+                    detail = pairSummary(p),
+                    selected = p == shown,
+                    onClick = { picked = p.id },
+                    leading = { Avatar(p.name.ifEmpty { p.code }, live = state.watching == p.id || state.viewers.any { it.pair == p.id }) }
                 )
             }
         },
         detail = {
-            AnimatedContent(shown, transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(90)) }, label = "deviceDetail") { now ->
+            AnimatedContent(shown, transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(90)) }, label = "device") { p ->
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (now == null) NoDevice(state) else DeviceDetail(state, now)
+                    if (p == null) {
+                        PaneTitle("Nothing selected")
+                    } else {
+                        PairDetail(state, p)
+                    }
                 }
             }
         }
     )
 }
 
-@Composable
-private fun NoDevice(state: AppState) {
-    PaneTitle("This PC", state.fingerprint ?: "no key yet: it is made the first time you pair", mono = state.fingerprint != null)
-    Overline("How pairing works")
-    FactRow(Icons.Rounded.Computer, "To be watched", "Pair a device, here or under the paired devices of Share: this PC shows eight digits to type on the other device.")
-    FactRow(Icons.Rounded.Visibility, "To watch", "Watch, type the eight digits the transmitter shows.")
-    FactRow(Icons.Rounded.Shield, "Both ways", "Both screens then show the same code: say yes only if it is the same.")
-    FactRow(Icons.Rounded.Lock, "Stored", "The key of this PC and the two lists, on this PC only, readable by your user only.")
+fun pairSummary(p: WfssPair): String = when {
+    p.suspect || p.blockedAsSharer || p.blockedAsWatcher -> "ALARM: pair again"
+    p.guest -> "guest, one session"
+    else -> "code ${p.code}  -  screen: " + listOf("never", "asks", "always")[p.screen.coerceIn(0, 2)] +
+        ", control: " + if (p.control == 1) "asks" else "never"
 }
 
+/** One pair: its code, its name, what it may do on this PC, remove. */
 @Composable
-private fun DeviceDetail(state: AppState, picked: Picked) {
-    val device = picked.device
-    PaneTitle(device.name, device.fingerprint, mono = true)
-    Spacer(Modifier.height(4.dp))
-    if (picked.transmitter) {
-        DeviceActions(device, onRename = null, onForget = { state.forgetTransmitter(device) })
-        Overline("What it means")
-        FactRow(Icons.Rounded.Visibility, "This PC may watch it", "Recognised by its key: when this PC watches it, nobody else can answer in its place unnoticed.")
-    } else {
-        DeviceActions(device, onRename = { state.rename(device, it) }, onForget = { state.forget(device) })
-        Overline("What it means")
-        FactRow(Icons.Rounded.Visibility, "It may watch this PC", "At any time, without asking, while this PC is sharing.")
+fun PairDetail(state: AppState, p: WfssPair) {
+    PaneTitle(p.name.ifEmpty { "(no name)" }, "code of the pair ${p.code}", mono = true)
+    Hint("The same code is shown on the other device: it names this pair on both.")
+    if (p.suspect || p.blockedAsSharer || p.blockedAsWatcher) {
+        Warning(
+            "Alarm: the keys of this pair completed a session elsewhere (a copy of one of the two devices), or the " +
+                "archive of one of them went back in time. Nothing more is opened with it. Remove it and pair the two devices again."
+        )
     }
-    FactRow(Icons.Rounded.Shield, "What is kept about it", "Its key and its name. No address, no dates, no count of sessions.")
-}
-
-/**
- * The last row of the devices that may connect to this PC: pairing one
- * more. It opens the pairing window (a PIN on this PC, to type on the
- * other device); pressed again while it is open, it closes it.
- */
-@Composable
-fun PairRow(state: AppState) {
-    val open = state.pairingPin != null
-    ListRow(
-        title = if (open) "Close pairing" else "Pair a device",
-        detail = if (open) "the PIN is on screen" else "once per device: this PC shows a PIN to type there",
-        selected = false,
-        onClick = { if (open) state.closePairing() else state.openPairing() },
-        leading = {
-            Icon(
-                Icons.Rounded.Add,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 10.dp).size(20.dp)
-            )
+    if (p.guest) {
+        Hint("A guest: it exists only in memory, for one session, and is never written to disk.")
+    } else {
+        var askAlways by remember(p.id) { mutableStateOf(false) }
+        Overline("On this PC it may")
+        Choice(
+            "Watch this screen",
+            "Ask: every time, with a question here. Always: no question; the indicator still shows it.",
+            listOf(0 to "Never", 1 to "Ask every time", 2 to "Always"),
+            p.screen
+        ) { v ->
+            if (v == 2) askAlways = true else state.setPermission(p, v, p.control)
         }
-    )
+        if (askAlways) {
+            // Section 40.3: the screen that sets the screen permission to "always".
+            Warning("${p.name} will be able to watch without asking you, as long as that device is in the right hands. You will always see the indicator of the app.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { askAlways = false }) { Text("Keep asking") }
+                Button(onClick = { askAlways = false; state.setPermission(p, 2, p.control) }) { Text("Always") }
+            }
+        }
+        Choice(
+            "Control this PC",
+            "Never \"always\": every grant needs a yes here with the code shown on that device, and lasts at most 30 minutes.",
+            listOf(0 to "Never", 1 to "Ask every time"),
+            p.control,
+            enabled = state.options.input || p.control == 1
+        ) { v -> state.setPermission(p, p.screen, v) }
+        if (!state.options.input) Hint("Control is off on this PC (Settings, Access).")
+        state.paused[p.id]?.let { until ->
+            val left = ((until - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
+            Warning("The requests of ${p.name} are paused for $left s more, after a no.")
+            OutlinedButton(onClick = { state.reaccept(p.id) }) { Text("accept the requests of ${p.name} again") }
+        }
+    }
+    Spacer(Modifier.height(6.dp))
+    DeviceActions(p, onRename = if (p.guest) null else { n -> state.rename(p, n) }, onForget = { state.remove(p) })
 }
 
 /**
- * Rename (when the name is this PC's to give) and remove. Removing asks
+ * Rename (the name given on this PC, section 6.5) and remove. Removing asks
  * once more, in place: Keep comes first.
  */
 @Composable
-fun DeviceActions(device: Device, onRename: ((String) -> Unit)?, onForget: () -> Unit) {
-    var editing by remember(device) { mutableStateOf(false) }
-    var name by remember(device) { mutableStateOf(device.name) }
-    var confirm by remember(device) { mutableStateOf(false) }
+fun DeviceActions(p: WfssPair, onRename: ((String) -> Unit)?, onForget: () -> Unit) {
+    var editing by remember(p.id) { mutableStateOf(false) }
+    var name by remember(p.id) { mutableStateOf(p.name) }
+    var confirm by remember(p.id) { mutableStateOf(false) }
     if (editing && onRename != null) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = name,
-                onValueChange = { name = it.take(NAME_LIMIT) },
+                onValueChange = { name = cleanName(it) },
                 label = { Text("Name") },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.width(280.dp)
             )
             ButtonGroup {
-                FilledTonalButton(onClick = { editing = false; name = device.name }, shape = groupShape(0, 2)) { Text("Cancel") }
-                Button(onClick = { onRename(WssText.clean(name)); editing = false }, shape = groupShape(1, 2)) { Text("Save") }
+                FilledTonalButton(onClick = { editing = false; name = p.name }, shape = groupShape(0, 2)) { Text("Cancel") }
+                Button(onClick = { onRename(cleanName(name)); editing = false }, shape = groupShape(1, 2)) { Text("Save") }
             }
         }
         return
     }
     if (confirm) {
-        Hint("It is disconnected at once if it is connected, and needs to pair again to come back.")
+        Hint("Its sessions close at once, the other device is told (FORGET), and the two devices need to pair again.")
         ButtonGroup {
             FilledTonalButton(onClick = { confirm = false }, shape = groupShape(0, 2)) { Text("Keep") }
             Button(onClick = { confirm = false; onForget() }, shape = groupShape(1, 2), colors = dangerColors()) { Text("Remove now") }
@@ -209,4 +208,10 @@ fun DeviceActions(device: Device, onRename: ((String) -> Unit)?, onForget: () ->
             Text("Remove")
         }
     }
+}
+
+/** A pairing code in groups of four, readable. */
+@Composable
+fun CodeText(text: String) {
+    Text(text, style = MaterialTheme.typography.titleMedium, fontFamily = FontFamily.Monospace)
 }

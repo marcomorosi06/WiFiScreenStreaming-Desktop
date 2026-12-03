@@ -67,7 +67,7 @@ object WaylandNative {
 
     @JvmStatic external fun nativeCancelGeneration(): Int
     @JvmStatic external fun nativeCancel()
-    @JvmStatic external fun nativeOpen(withInput: Boolean, restore: String?, generation: Int): Long
+    @JvmStatic external fun nativeOpen(withInput: Boolean, restore: String?, generation: Int, persist: Int): Long
     @JvmStatic external fun nativeLastError(): String
     @JvmStatic external fun nativeInfo(handle: Long, info: IntArray)
     @JvmStatic external fun nativeRestoreToken(handle: Long): String?
@@ -81,16 +81,31 @@ object WaylandNative {
     @JvmStatic external fun nativeButton(handle: Long, code: Int, down: Boolean)
     @JvmStatic external fun nativeAxis(handle: Long, steps: Int)
     @JvmStatic external fun nativeKeysym(handle: Long, keysym: Int, down: Boolean)
+    @JvmStatic external fun nativeKeycode(handle: Long, keycode: Int, down: Boolean)
+    @JvmStatic external fun nativeAxisDiscrete(handle: Long, axis: Int, steps: Int)
+
+    /** Smooth scrolling in pixels, positive down and right; [finish] ends the series. */
+    @JvmStatic external fun nativeAxisSmooth(handle: Long, dx: Double, dy: Double, finish: Boolean)
     @JvmStatic external fun nativeClose(handle: Long)
 
     /** A desktop notification, marked transient so it is not kept in the history. Returns its id, 0 when none was shown. */
     @JvmStatic external fun nativeNotify(summary: String, body: String, replaces: Int): Int
     @JvmStatic external fun nativeCloseNotification(id: Int)
 
-    /** The wrapping key of the identity in the Secret Service; null or false when it is not reachable or not built in. */
-    @JvmStatic external fun nativeSecretLoad(): ByteArray?
-    @JvmStatic external fun nativeSecretStore(value: ByteArray): Boolean
-    @JvmStatic external fun nativeSecretClear()
+    /**
+     * The LockedHint of the logind session of this desktop (the session of
+     * this process, of XDG_SESSION_ID, or the graphical session of this
+     * user): 1 locked, 0 not, -1 not known.
+     */
+    @JvmStatic external fun nativeScreenLocked(): Int
+
+    /** Why the last nativeScreenLocked gave -1; empty when it did not. */
+    @JvmStatic external fun nativeScreenLockError(): String
+
+    /** The archive key of WFSS in the Secret Service; null or false when it is not reachable or not built in. */
+    @JvmStatic external fun nativeArchiveKeyLoad(): ByteArray?
+    @JvmStatic external fun nativeArchiveKeyStore(key: ByteArray): Boolean
+    @JvmStatic external fun nativeArchiveKeyClear()
 }
 
 /**
@@ -306,9 +321,23 @@ class WaylandSession private constructor(
         if (canControl) withHandle { WaylandNative.nativeButton(it, code, down) }
     }
 
-    fun axis(steps: Int) {
-        if (canControl && steps != 0) withHandle { WaylandNative.nativeAxis(it, steps.coerceIn(-16, 16)) }
+    fun axis(steps: Int, horizontal: Boolean = false) {
+        if (canControl && steps != 0) withHandle { WaylandNative.nativeAxisDiscrete(it, if (horizontal) 1 else 0, steps.coerceIn(-16, 16)) }
     }
+
+    /** Smooth scrolling in pixels (NotifyPointerAxis); [finish] when the fingers are up. */
+    fun smoothAxis(dx: Double, dy: Double, finish: Boolean) {
+        if (canControl) withHandle { WaylandNative.nativeAxisSmooth(it, dx, dy, finish) }
+    }
+
+    /** A key by its evdev code (NotifyKeyboardKeycode). */
+    fun keycode(evdev: Int, down: Boolean) {
+        if (canControl) withHandle { WaylandNative.nativeKeycode(it, evdev, down) }
+    }
+
+    /** The logical size of the shared monitor, as the portal gave it, or the stream size. */
+    val logicalSize: Pair<Int, Int>?
+        get() = pointerSpace()?.let { it.first.toInt() to it.second.toInt() }
 
     fun keysym(keysym: Int, down: Boolean) {
         if (canControl) withHandle { WaylandNative.nativeKeysym(it, keysym, down) }
@@ -346,6 +375,35 @@ class WaylandSession private constructor(
         @Volatile
         private var restoreToken: String? = null
 
+        /**
+         * The RemoteDesktop session of one grant of control (WFSS sections
+         * 31.1 and 31.3): created only after the yes, always with
+         * persist_mode 0 and no restore token, so the window of the system
+         * asks the person every time. Null when the person refused it or the
+         * desktop has no RemoteDesktop.
+         */
+        fun openControl(onEvent: (String) -> Unit): WaylandSession? {
+            if (!WaylandNative.load()) {
+                onEvent("wayland: ${WaylandNative.error}")
+                return null
+            }
+            val generation = WaylandNative.nativeCancelGeneration()
+            onEvent("wayland: the desktop asks whether this grant of control may go ahead")
+            val handle = WaylandNative.nativeOpen(true, null, generation, 0)
+            if (handle == 0L) {
+                onEvent("wayland: control not allowed: ${WaylandNative.nativeLastError()}")
+                return null
+            }
+            val info = IntArray(5)
+            WaylandNative.nativeInfo(handle, info)
+            if (info[4] == 0 || info[3] == 0) {
+                WaylandNative.nativeClose(handle)
+                onEvent("wayland: control not allowed in the window of the system")
+                return null
+            }
+            return WaylandSession(handle, true, info[1], info[2])
+        }
+
         /** Stops a dialog that is still waiting for an answer: used by Stop. */
         fun cancelPending() {
             if (WaylandNative.load()) runCatching { WaylandNative.nativeCancel() }
@@ -372,7 +430,7 @@ class WaylandSession private constructor(
                 if (withInput) "wayland: the desktop asks which screen to share and whether it may be controlled"
                 else "wayland: the desktop asks which screen to share"
             )
-            var handle = WaylandNative.nativeOpen(withInput, restoreToken, generation)
+            var handle = WaylandNative.nativeOpen(withInput, restoreToken, generation, 1)
             var control = withInput
             if (handle == 0L) {
                 val why = WaylandNative.nativeLastError()
@@ -383,7 +441,7 @@ class WaylandSession private constructor(
                 }
                 onEvent("wayland: control is not available ($why): asking for the screen only")
                 control = false
-                handle = WaylandNative.nativeOpen(false, restoreToken, generation)
+                handle = WaylandNative.nativeOpen(false, restoreToken, generation, 1)
                 if (handle == 0L) {
                     onEvent("wayland: no screen: ${WaylandNative.nativeLastError()}")
                     return null

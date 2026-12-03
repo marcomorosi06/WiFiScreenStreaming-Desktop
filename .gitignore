@@ -15,3 +15,5 @@ Thumbs.db
 
 crypto.txt
 /src/main/resources/native/*
+native/wfss-host/target/
+*.patch

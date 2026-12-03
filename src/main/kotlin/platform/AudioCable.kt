@@ -136,11 +136,11 @@ object VirtualCable {
             (windows || mac || (bare.length <= 64 && bare.all { it.isLetterOrDigit() || it in "._-" }))
     }
 
-    fun source(o: Options): WfasAudioSource = CableAudioSource(o.audioRate, o.audioChannels, device(o))
+    fun source(o: Options): WfssAudioCapture = CableAudioSource(48000, 2, device(o))
 }
 
 /**
- * The sound of the chosen output device, as a WFAS source. Linux and
+ * The sound of the chosen output device, as a sound source. Linux and
  * Windows read it with the native engine; macOS with ffmpeg, as WiFi Audio
  * Streaming's legacy engine does. start() may be called again after stop().
  */
@@ -148,7 +148,7 @@ class CableAudioSource(
     private val sampleRate: Int,
     private val channels: Int,
     private val device: String
-) : WfasAudioSource {
+) : WfssAudioCapture {
 
     private val linux = LinuxDesktop.isLinux
     private val mac = System.getProperty("os.name", "").lowercase().contains("mac")

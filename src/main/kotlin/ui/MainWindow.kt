@@ -119,7 +119,8 @@ private class MainWindow(initial: Options) {
                 Theme.System -> isSystemInDarkTheme()
             }
             val scheme = schemeFor(options.accent, dark)
-            LaunchedEffect(state.client, state.controlled) { indicate(state.client, state.controlled) }
+            val who = state.viewers.filter { it.admitted }.joinToString { it.name }.ifEmpty { null }
+            LaunchedEffect(who, state.controlled) { indicate(who, state.controlled) }
             // The Swing parts under Compose take the background of the theme too:
             // otherwise their own default (white) shows as a strip under the title
             // bar while the window is laid out or resized.
@@ -157,7 +158,14 @@ private class MainWindow(initial: Options) {
         frame.isVisible = !(state.options.startMinimized && tray != null)
     }
 
-    private val badge = SessionBadge(onStop = { SwingUtilities.invokeLater { state.stop() } })
+    // "Stop and revoke" (section 28): ends a grant and sets the control
+    // permission of that device to never, then stops sharing.
+    private val badge = SessionBadge(onStop = {
+        SwingUtilities.invokeLater {
+            if (state.controlled) state.stopAndRevoke()
+            state.stop()
+        }
+    })
     private var plainIcons: List<java.awt.Image> = emptyList()
     private var shownFor: String? = null
 

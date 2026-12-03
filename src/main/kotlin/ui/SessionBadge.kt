@@ -78,7 +78,7 @@ class SessionBadge(private val onStop: () -> Unit) {
         val title = JLabel(text)
         title.foreground = Color.WHITE
         title.font = title.font.deriveFont(Font.BOLD)
-        val stop = JButton("Stop")
+        val stop = JButton("Stop and revoke")
         stop.isFocusable = false
         stop.addActionListener { onStop() }
         val right = JPanel(FlowLayout(FlowLayout.RIGHT, 0, 0))

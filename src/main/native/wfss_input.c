@@ -114,7 +114,56 @@ JNIEXPORT jboolean JNICALL Java_NativeInput_nativeType(JNIEnv *env, jclass type,
 
 
 /* ------------------------------------------------------------------------
- * Keystore of the system, for the identity key at rest
+ * The lock of the screen (condition 4 of section 31.1 of the specification):
+ * 1 locked, 0 not locked, -1 not known. Polled by the program while control
+ * may be granted; a grant ends as soon as the screen locks.
+ *  - Windows: the input desktop is not "Default" (the secure desktop of the
+ *    lock screen, or of a UAC prompt) or cannot be opened.
+ *  - macOS: the session dictionary says the screen is locked, or the
+ *    session is not on the console (fast user switching).
+ * --------------------------------------------------------------------- */
+
+#if defined(_WIN32)
+JNIEXPORT jint JNICALL Java_NativeInput_nativeScreenLocked(JNIEnv *env, jclass type) {
+    (void) env;
+    (void) type;
+    HDESK desk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
+    if (desk == NULL) return 1;
+    WCHAR name[64];
+    DWORD needed = 0;
+    jint locked = -1;
+    if (GetUserObjectInformationW(desk, UOI_NAME, name, (DWORD) sizeof(name), &needed)) {
+        name[63] = 0;
+        locked = lstrcmpiW(name, L"Default") == 0 ? 0 : 1;
+    }
+    CloseDesktop(desk);
+    return locked;
+}
+#elif defined(__APPLE__)
+JNIEXPORT jint JNICALL Java_NativeInput_nativeScreenLocked(JNIEnv *env, jclass type) {
+    (void) env;
+    (void) type;
+    CFDictionaryRef session = CGSessionCopyCurrentDictionary();
+    if (session == NULL) return 1;
+    jint locked = 0;
+    CFTypeRef value = CFDictionaryGetValue(session, CFSTR("CGSSessionScreenIsLocked"));
+    if (value != NULL && CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef) value)) locked = 1;
+    CFTypeRef console = CFDictionaryGetValue(session, kCGSessionOnConsoleKey);
+    if (console != NULL && CFGetTypeID(console) == CFBooleanGetTypeID() && !CFBooleanGetValue((CFBooleanRef) console)) locked = 1;
+    CFRelease(session);
+    return locked;
+}
+#else
+JNIEXPORT jint JNICALL Java_NativeInput_nativeScreenLocked(JNIEnv *env, jclass type) {
+    (void) env;
+    (void) type;
+    return -1;
+}
+#endif
+
+
+/* ------------------------------------------------------------------------
+ * Keystore of the system, for the archive key of WFSS (Windows, macOS)
  * --------------------------------------------------------------------- */
 
 #if defined(_WIN32)

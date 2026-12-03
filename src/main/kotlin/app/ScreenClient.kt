@@ -14,489 +14,224 @@
  * See the Licence for the specific language governing permissions and
  * limitations under the Licence.
  */
-import java.io.BufferedInputStream
-import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.Socket
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
-import javax.jmdns.JmDNS
-import javax.jmdns.ServiceEvent
-import javax.jmdns.ServiceListener
 
 /*
- * Module: app/receiver
+ * Module: app/client
  *
- * The receiver side: Finder lists announced transmitters while the Receive
- * page is open, ScreenClient opens one session (core WfssConnect and
- * WfssReceiver) and connects it to the viewer window, the decoder and the
- * speakers through their interfaces. Only the key of a transmitter the
- * person paired with is ever stored.
- */
-
-/** A transmitter seen on the local network. */
-data class FoundTransmitter(val name: String, val address: String, val port: Int)
-
-/**
- * Listens for transmitters announcing themselves with mDNS. It only runs
- * while the Watch page is open, only on the interfaces of the local
- * network, and what it hears is kept in memory until it stops.
- */
-class Finder(private val onChange: (List<FoundTransmitter>) -> Unit) {
-
-    private val instances = ArrayList<JmDNS>()
-    private val found = LinkedHashMap<String, FoundTransmitter>()
-
-    @Volatile
-    private var running = false
-
-    fun start(ownName: String, ownPort: Int) {
-        if (running) return
-        running = true
-        Thread {
-            val mine = localAddresses().map { it.address }.toSet()
-            for (local in localAddresses().filter { it.kind != LinkKind.VIRTUAL }) {
-                if (!running) break
-                runCatching {
-                    val jmdns = JmDNS.create(Lan.require(local.address), "wfss-finder")
-                    synchronized(instances) { instances.add(jmdns) }
-                    jmdns.addServiceListener(SERVICE_TYPE, object : ServiceListener {
-                        override fun serviceAdded(event: ServiceEvent) {
-                            runCatching { jmdns.requestServiceInfo(event.type, event.name, 1500) }
-                        }
-
-                        override fun serviceRemoved(event: ServiceEvent) {
-                            val gone = WssText.clean(event.name)
-                            synchronized(found) { found.entries.removeIf { it.value.name == gone } }
-                            publish()
-                        }
-
-                        override fun serviceResolved(event: ServiceEvent) {
-                            val info = event.info ?: return
-                            for (address in info.inet4Addresses) {
-                                // Only literal addresses of the local network are ever listed.
-                                if (!Lan.isLocal(address)) continue
-                                val text = address.hostAddress ?: continue
-                                if (text in mine && info.port == ownPort) continue
-                                if (info.port !in 1..65535) continue
-                                // What is announced is somebody else's text: cleaned before it is shown.
-                                val label = WssText.clean(runCatching { info.getPropertyString("name") }.getOrNull())
-                                    .ifBlank { WssText.clean(event.name) }.ifBlank { text }
-                                synchronized(found) {
-                                    val key = "$text:${info.port}"
-                                    // Anyone on the network can announce as many as it likes: the list has an end.
-                                    if (found.size < MAX_FOUND || found.containsKey(key)) {
-                                        found[key] = FoundTransmitter(label, text, info.port)
-                                    }
-                                }
-                            }
-                            publish()
-                        }
-                    })
-                }
-            }
-        }.also {
-            it.isDaemon = true
-            it.name = "wfss-finder"
-            it.start()
-        }
-    }
-
-    private fun publish() {
-        if (!running) return
-        onChange(synchronized(found) { found.values.sortedBy { it.name.lowercase() } })
-    }
-
-    private companion object {
-        const val MAX_FOUND = 64
-    }
-
-    fun stop() {
-        running = false
-        val all = synchronized(instances) {
-            val copy = ArrayList(instances)
-            instances.clear()
-            copy
-        }
-        synchronized(found) { found.clear() }
-        Thread {
-            for (jmdns in all) runCatching { jmdns.close() }
-        }.also {
-            it.isDaemon = true
-            it.start()
-        }
-    }
-}
-
-/**
- * The receiver side of this PC: it connects to a transmitter of the local
- * network, shows its screen in a window, plays its sound and, on a paired
- * session, sends mouse and keyboard.
+ * This PC as R: the platform side of watching one paired device. The host
+ * finds the device with the probes of WFAS v3, runs the handshake, the
+ * session and the media, and checks every frame before the decoder
+ * (section 24.5); this class shows the pictures, plays the sound and sends
+ * the input of the viewer while control is granted.
  *
- * It connects only to numeric addresses of the local network: a name is
- * never resolved. It keeps nothing about the session: the only thing ever
- * stored is the key of a transmitter the user paired with.
+ * Declared deviation: the decoders run in this process (FFmpeg through
+ * JavaCV), not in the isolated child of section 36, which is not built
+ * yet (section 0.3 lists it among the conditions of release).
  */
 class ScreenClient(
     private val opt: Options,
-    private val identity: () -> WssIdentity?,
-    private val transmitters: () -> WssDevices?,
-    private val ui: Ui
+    private val host: WfssHost,
+    val pair: Int,
+    private val name: String,
+    private val onEvent: (String) -> Unit,
+    private val onClosed: () -> Unit
 ) {
 
-    interface Ui {
-        fun event(message: String)
-
-        /** Pairing: the same number must be on both screens. Blocks until the person answers. */
-        fun confirmSas(sas: String, name: String): Boolean
-
-        fun connected(name: String?, verified: Boolean)
-        fun view(text: String)
-        fun paired()
-
-        /**
-         * The transmitter is not one this PC paired with, or not the one it
-         * claims to be. Nothing was opened: watching it without verification
-         * is a choice the person makes afterwards, never one made for them.
-         * suspicious is true when the answer looks like someone impersonating
-         * a paired transmitter.
-         */
-        fun refused(why: String, fingerprint: String?, suspicious: Boolean)
-    }
-
-    /** How to open the session, as the person chose it. */
-    enum class Intent {
-        /** A verified session with a paired transmitter, or nothing. */
-        PAIRED,
-
-        /** Pair with the PIN first. */
-        PAIR,
-
-        /** Watch without verification: chosen explicitly, after being told what it means. */
-        UNVERIFIED
-    }
-
-    private enum class Mode { PAIR, SESSION, WATCH }
-
-    @Volatile
-    private var intent = Intent.PAIRED
-
-    @Volatile
-    private var expectedName: String? = null
-
-    @Volatile
-    private var running = false
-
-    @Volatile
-    private var receiver: WfssReceiver? = null
-
-    @Volatile
-    private var socket: Socket? = null
-
-    @Volatile
+    private val lock = Any()
     private var window: VideoWindow? = null
+    private var sink: DesktopVideoSink? = null
+    private var shape: WfssDescriptor? = null
+    private var decoder: WfssOpusDecoder? = null
+    private var speaker: WfssSpeaker? = null
+    private var audioChannels = 2
+    private var pcm = ShortArray(5760 * 2)
 
-    private var thread: Thread? = null
+    @Volatile
+    private var muted = !opt.rxAudio
 
-    private val outgoing = LinkedBlockingQueue<InputMessage>(512)
+    @Volatile
+    private var controlPossible = false
 
-    val isRunning: Boolean get() = running
+    @Volatile
+    var controlling = false
+        private set
+
+    @Volatile
+    private var decoderFaults = 0
+
+    /** Asks the host for a session with this device (a gesture of the person, section 17.1). */
+    fun start() {
+        val screen = runCatching { java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.displayMode }.getOrNull()
+        val w = (screen?.width ?: 1920).coerceIn(16, 8192)
+        val h = (screen?.height ?: 1080).coerceIn(16, 8192)
+        val h265 = DesktopVideoSink.codecs() and Wfss.codecBit(Wfss.CODEC_H265) != 0
+        host.watch(pair, video = true, audio = opt.rxAudio, control = opt.rxControl, h265 = h265, maxWidth = w, maxHeight = h, maxFps = 0)
+    }
+
+    fun stop() {
+        host.stopWatching(pair)
+        closeLocal()
+    }
 
     /**
-     * Starts a session towards address:port. With a PIN it pairs first; with
-     * UNVERIFIED it only watches; otherwise only a verified session with a
-     * paired transmitter opens. expectedName is the name the transmitter was
-     * listed under, to recognise someone answering in its place.
+     * The session opened (or waits for the consent of the person on T).
+     * The flows come with the first of the two events, WAITING or OPEN; an
+     * OPEN after a wait carries 0xFF, "as already said".
      */
-    fun connect(address: String, port: Int, pin: String?, intent: Intent = Intent.PAIRED, expectedName: String? = null) {
-        if (running) return
-        this.intent = if (!pin.isNullOrBlank()) Intent.PAIR else intent
-        this.expectedName = expectedName
-        running = true
-        thread = Thread {
-            try {
-                var again = true
-                var first = true
-                while (again && running) {
-                    val began = System.nanoTime()
-                    again = session(address, port, if (first) pin else null)
-                    first = false
-                    // Keys wear out after hours of streaming. A transmitter
-                    // that asks to start over right away is not doing that:
-                    // it does not get to make this device connect in a loop.
-                    if (again && System.nanoTime() - began < MIN_SESSION_FOR_RENEWAL_NS) {
-                        ui.event("the transmitter asked to start over right after connecting: not followed")
-                        again = false
-                    }
-                }
-            } catch (e: Throwable) {
-                if (running) ui.event(e.message ?: e.javaClass.simpleName)
-            } finally {
-                cleanup()
+    fun opened(flows: Int) {
+        if (flows != 0xFF) controlPossible = flows and 4 != 0
+        val w = synchronized(lock) {
+            window ?: VideoWindow("Screen of $name", handler).also { made ->
+                window = made
+                sink = DesktopVideoSink(made, onEvent)
+                made.open()
+                made.setStatus("screen of $name: only watching")
             }
-        }.also {
-            it.isDaemon = true
-            it.name = "screen-client"
-            it.start()
+        }
+        w.setControlGranted(controlPossible, controlling)
+    }
+
+    fun waiting(flows: Int) {
+        opened(flows)
+        window?.setStatus("waiting for the person on $name to say yes")
+    }
+
+    fun onVideoConfig(e: WfssEvent.VideoConfig) {
+        val s = synchronized(lock) { sink } ?: return
+        val d = WfssDescriptor(e.codec, e.rotation, e.width, e.height)
+        if (!d.same(shape)) {
+            shape = d
+            runCatching { s.configure(d, null) }.onFailure {
+                onEvent("decoder: ${it.message}")
+                host.decoderError(pair)
+            }
         }
     }
 
-    fun disconnect() {
-        if (!running) return
-        running = false
-        runCatching { receiver?.stop("the viewer was closed") }
-        runCatching { socket?.close() }
+    fun onVideoFrame(e: WfssEvent.VideoFrame) {
+        val s = synchronized(lock) { sink } ?: return
+        val ok = runCatching { s.frame(e.data, 0, e.data.size, e.captureUs, e.key, false, true) }.getOrDefault(false)
+        if (ok) {
+            host.decoded(pair, e.data.size)
+        } else {
+            decoderFaults++
+            host.decoderError(pair)
+        }
+        e.data.fill(0)
     }
 
-    private fun cleanup() {
-        running = false
-        receiver = null
-        runCatching { socket?.close() }
-        socket = null
-        outgoing.clear()
-        window?.close()
-        window = null
-        ui.connected(null, false)
+    fun onAudioParams(e: WfssEvent.AudioParams) {
+        synchronized(lock) {
+            if (decoder != null && audioChannels == e.channels) return
+            decoder?.close()
+            speaker?.close()
+            audioChannels = e.channels
+            decoder = FfOpusDecoder().takeIf { it.open(48000, e.channels) }
+            speaker = JavaSoundSink(onEvent, opt.rxSoundDelay).takeIf { it.open(48000, e.channels) }
+            if (decoder == null) onEvent("sound: no Opus decoder here")
+            else if (speaker == null) onEvent("sound: the speakers of this PC did not open")
+            else onEvent("sound: received, Opus ${e.bitrate / 1000} kbit/s, ${if (e.channels == 1) "mono" else "stereo"}, ${opt.rxSoundDelay} ms kept ready")
+        }
     }
 
-    private fun dial(target: InetAddress, port: Int): Pair<Socket, BufferedInputStream> {
-        // Straight to the address, whatever proxy the system or the JVM is set up with.
-        val made = Socket(java.net.Proxy.NO_PROXY)
-        socket = made
-        made.tcpNoDelay = true
-        made.connect(InetSocketAddress(target, port), CONNECT_TIMEOUT_MS)
-        made.soTimeout = GREETING_TIMEOUT_MS
-        val input = BufferedInputStream(made.getInputStream(), 16 * 1024)
-        WfssPreamble.receive(input, fromTransmitter = true)
-        WfssPreamble.send(made.getOutputStream())
-        return made to input
+    fun onAudioFrame(e: WfssEvent.AudioFrame) {
+        val (d, sp) = synchronized(lock) { decoder to speaker }
+        if (d == null || sp == null || muted) {
+            e.opus.fill(0)
+            return
+        }
+        val frames = d.decode(e.opus, 0, e.opus.size, pcm)
+        if (frames > 0) sp.write(pcm, frames * audioChannels)
+        e.opus.fill(0)
     }
 
-    /** One session. Returns true when the transmitter asked to renegotiate and the session should be opened again. */
-    private fun session(address: String, port: Int, pin: String?): Boolean {
-        // Refuses host names and anything outside the local network, before a single packet is sent.
-        val target = Lan.require(address)
-        val name = deviceName(opt)
-
-        val store = transmitters()
-        val self = identity()
-        // One way in, the one the person chose. A failed verified session
-        // never turns into an unverified one by itself.
-        val modes = when {
-            !pin.isNullOrBlank() -> listOf(Mode.PAIR)
-            intent == Intent.UNVERIFIED -> listOf(Mode.WATCH)
-            self != null && store != null && !store.isEmpty() -> listOf(Mode.SESSION)
+    fun onControl(e: WfssEvent.Control) {
+        val w = window ?: return
+        val granted = e.state == 1
+        controlling = granted
+        w.setControlGranted(controlPossible, granted)
+        val code = e.code
+        when {
+            granted -> {
+                // Section 40.3: the band always visible in state 1.
+                w.setWarning("you are controlling the screen of $name")
+                w.setStatus("screen of $name: you are controlling")
+            }
+            code != null && e.asking -> w.setWarning("code for the control: ${"%03d".format(code)}")
             else -> {
-                ui.refused("this PC never paired with a transmitter: pair with the PIN shown there, or watch without verification", null, false)
-                return false
+                w.setWarning(if (e.state in 2..9 && e.state != 6) "control: ${Wfss.controlStateText(e.state)}" else "")
+                w.setStatus("screen of $name: only watching")
             }
         }
-
-        var link: WfssLink? = null
-        var made: Socket? = null
-        for (mode in modes) {
-            if (!running) return false
-            val (sock, input) = dial(target, port)
-            made = sock
-            try {
-                link = when (mode) {
-                    Mode.PAIR -> {
-                        val id = self ?: throw WssProtocolException("this PC has no identity yet: it cannot pair")
-                        ui.event("pairing with $address: type the PIN shown there, then compare the number")
-                        val paired = WfssConnect.paired(sock, input, id, null, pin, name) { sas ->
-                            ui.confirmSas(sas, address)
-                        }
-                        paired.peerKey?.let { store?.remember(it, paired.peerName) }
-                        ui.paired()
-                        ui.event("paired with ${paired.peerName}")
-                        paired
-                    }
-
-                    Mode.SESSION -> {
-                        val id = self ?: throw WssProtocolException("no identity")
-                        WfssConnect.paired(sock, input, id, null, null, name, { key -> store?.isTrusted(key) == true }) { false }
-                    }
-
-                    Mode.WATCH -> {
-                        val watching = WfssConnect.watch(sock, input, name)
-                        ui.event(
-                            "watching ${watching.peerName} without pairing. Code ${watching.sas.chunked(3).joinToString(" ")}: " +
-                                "it must match the one shown there, or someone is in the middle"
-                        )
-                        watching
-                    }
-                }
-                break
-            } catch (e: WssRefusal) {
-                runCatching { sock.close() }
-                val printed = e.presentedKey?.let { WssIdentity.fingerprintOf(it) }
-                val listedAs = expectedName?.let { WssText.clean(it) }?.takeIf { it.isNotBlank() }
-                val namesake = listedAs != null && store?.all()?.any { it.name.equals(listedAs, ignoreCase = true) } == true
-                val suspicious = when (e.kind) {
-                    WssRefusal.Kind.KEY_CHANGED, WssRefusal.Kind.ASKS_TO_PAIR -> true
-                    // A key never seen, under the name of a paired transmitter.
-                    WssRefusal.Kind.UNKNOWN_KEY -> namesake
-                    WssRefusal.Kind.FORGOTTEN -> false
-                }
-                ui.refused(e.message ?: "not a verified transmitter", printed, suspicious)
-                return false
-            } catch (e: WssProtocolException) {
-                runCatching { sock.close() }
-                throw e
-            }
-        }
-        val open = link ?: return false
-        val sock = made ?: return false
-        // A verified transmitter is shown by the name it had when it was
-        // paired, not by the one it declares now (B1): another paired device
-        // cannot pass for it by taking its name.
-        val shownName = open.peerKey?.takeIf { open.verified }?.let { store?.find(it)?.name } ?: open.peerName
-
-        val shown = VideoWindow(
-            "WiFi Screen Streaming - $shownName",
-            object : VideoWindow.Handler {
-                override fun input(message: InputMessage) {
-                    // Pointer positions pile up fastest: a newer one replaces one still waiting.
-                    if (!outgoing.offer(message)) {
-                        outgoing.poll()
-                        outgoing.offer(message)
-                    }
-                }
-
-                override fun profile(profile: WfssProfile) {
-                    receiver?.ask(WfssPrefsMessage(profile.id, null, null, null, null))
-                }
-
-                override fun mute(on: Boolean) {
-                    sound?.muted = on
-                }
-
-                override fun pictureWanted(on: Boolean) {
-                    outgoing.offer(InputMessage.Video(on))
-                }
-
-                override fun closed() {
-                    disconnect()
-                }
-            }
-        )
-        window = shown
-        shown.open()
-        if (!open.verified) {
-            shown.setWarning("NOT VERIFIED - code ${open.sas.chunked(3).joinToString(" ")} must match the other device")
-        }
-
-        val screen = runCatching { java.awt.Toolkit.getDefaultToolkit().screenSize }.getOrNull()
-        val wanted = opt.rxProfile.takeIf { it.isNotBlank() }?.let { key -> WfssProfile.entries.firstOrNull { it.key == key } }
-        // WFAS is not authenticated: anyone on the network can send datagrams
-        // that look like the transmitter's. From a transmitter that is not
-        // verified the sound stays PCM, so no decoder ever parses them (M4).
-        val canOpus = opt.opusAllowed && open.verified && FfOpusDecoder.available()
-        if (opt.rxAudio) {
-            ui.event("sound: WFAS is not encrypted, anyone on this network can listen to it" + if (open.verified) "" else ", and from an unverified transmitter it stays uncompressed")
-        }
-
-        var renegotiate = false
-        val session = WfssReceiver(
-            sock,
-            open,
-            WfssReceiver.Setup(
-                name = name,
-                wantVideo = true,
-                wantAudio = opt.rxAudio,
-                wantInput = opt.rxControl && open.verified,
-                codecs = DesktopVideoSink.codecs(),
-                maxWidth = 0,
-                maxHeight = 0,
-                maxFps = 0,
-                opusAllowed = canOpus,
-                request = wanted?.let { WfssPrefsMessage(it.id, null, null, null, null) },
-                video = DesktopVideoSink(shown) { ui.event(it) },
-                audio = if (opt.rxAudio) {
-                    WfasInput(
-                        sink = { JavaSoundSink { ui.event(it) }.also { sound = it } },
-                        decoderFactory = if (canOpus) ({ FfOpusDecoder() }) else null,
-                        onStatus = { ui.event(it) }
-                    )
-                } else {
-                    null
-                }
-            ),
-            object : WfssReceiver.Listener {
-                override fun event(message: String) = ui.event(message)
-
-                override fun opened(caps: WfssCaps, verified: Boolean, video: Boolean, audio: Boolean, inputGranted: Boolean) {
-                    ui.connected(shownName, verified)
-                    shown.setControlGranted(inputGranted, false)
-                    if (!video) shown.setStatus("the transmitter sends no picture")
-                }
-
-                override fun prefs(prefs: WfssPrefs) {
-                    shown.setProfile(prefs.profile)
-                }
-
-                override fun view(snapshot: WfssView) {
-                    val text = describe(snapshot, screen != null)
-                    shown.setStatus(text)
-                    shown.setView(snapshot)
-                    ui.view(text)
-                }
-
-                override fun renegotiate() {
-                    renegotiate = true
-                }
-            }
-        )
-        receiver = session
-
-        val sender = Thread {
-            while (running && !session.isEnded) {
-                val message = outgoing.poll(200, TimeUnit.MILLISECONDS) ?: continue
-                session.send(message)
-            }
-        }
-        sender.isDaemon = true
-        sender.name = "screen-client-input"
-        sender.start()
-
-        val reason = session.run()
-        receiver = null
-        sound = null
-        shown.close()
-        window = null
-        outgoing.clear()
-        if (running) ui.event("session ended: $reason")
-        return renegotiate && running
     }
 
-    @Volatile
-    private var sound: JavaSoundSink? = null
-
-    private fun describe(v: WfssView, known: Boolean): String {
-        val shape = v.shape
-        val state = v.state
-        val parts = ArrayList<String>()
-        if (shape != null) parts.add("${shape.width}x${shape.height}")
-        parts.add("%.0f fps".format(v.shownFps))
-        parts.add(if (v.receivedBps >= 1_000_000L) "%.1f Mbps".format(v.receivedBps / 1_000_000.0) else "${v.receivedBps / 1000} kbps")
-        if (state != null) {
-            if (state.lossPermille > 0) parts.add("loss %.1f%%".format(state.lossPermille / 10.0))
-            parts.add("rtt ${state.rttUs / 1000} ms")
-            parts.add(if (state.audioEncoding == Wfss.AUDIO_OPUS) "Opus ${state.audioBitrate / 1000} kbps" else "PCM")
-            if (state.starved) parts.add("NETWORK TOO SLOW for the fixed settings")
-            if (state.paused) parts.add("paused")
+    fun onState(e: WfssEvent.State) {
+        val level = when {
+            e.flags and 1 != 0 || e.lossPermille > 50 -> 2
+            e.lossPermille > 10 || e.rtt100us > 1200 -> 1
+            else -> 0
         }
-        if (v.lostFrames > 0) parts.add("${v.lostFrames} lost")
-        // Above a few tens of ms this PC decodes more slowly than the frames arrive.
-        if (v.decoderBehindMs > 40) parts.add("decoder ${v.decoderBehindMs} ms behind")
-        if (v.frozen) parts.add("waiting for a clean frame")
-        return parts.joinToString("   ")
+        window?.setQuality(level)
     }
 
-    companion object {
-        private const val CONNECT_TIMEOUT_MS = 5_000
-        private const val MIN_SESSION_FOR_RENEWAL_NS = 60_000_000_000L
-        private const val GREETING_TIMEOUT_MS = 8_000
+    /** The session ended: the window goes, and every picture it held is overwritten. */
+    fun closeLocal() {
+        var w: VideoWindow? = null
+        var s: DesktopVideoSink? = null
+        var d: WfssOpusDecoder? = null
+        var sp: WfssSpeaker? = null
+        synchronized(lock) {
+            w = window
+            s = sink
+            d = decoder
+            sp = speaker
+            window = null
+            sink = null
+            decoder = null
+            speaker = null
+        }
+        runCatching { s?.stop() }
+        runCatching { w?.close() }
+        runCatching { d?.close() }
+        runCatching { sp?.close() }
+        pcm.fill(0)
+        shape = null
+        controlling = false
+    }
+
+    private val handler = object : VideoWindow.Handler {
+        override fun input(message: InputMessage) {
+            if (!controlling) return
+            when (message) {
+                is InputMessage.MoveAbsolute -> host.input(pair, Wfss.INPUT_ABS, message.x, message.y)
+                is InputMessage.MoveRelative -> host.input(pair, Wfss.INPUT_REL, message.dx, message.dy)
+                is InputMessage.ButtonDown -> host.input(pair, Wfss.INPUT_BUTTON, message.button, 1)
+                is InputMessage.ButtonUp -> host.input(pair, Wfss.INPUT_BUTTON, message.button, 0)
+                // SCROLL is in 1/120 of a notch, positive down (section 33.1).
+                is InputMessage.Scroll -> host.input(pair, Wfss.INPUT_SCROLL, message.vertical, message.horizontal)
+                is InputMessage.KeyDown -> HidKeys.usageOf(message.keyCode)?.let { host.input(pair, Wfss.INPUT_KEY, it, 1) }
+                is InputMessage.KeyUp -> HidKeys.usageOf(message.keyCode)?.let { host.input(pair, Wfss.INPUT_KEY, it, 0) }
+                is InputMessage.Text -> host.text(pair, message.value)
+                InputMessage.ReleaseAll -> host.input(pair, Wfss.INPUT_RELEASE_ALL, 0, 0)
+                is InputMessage.Video -> host.videoWanted(pair, message.wanted)
+            }
+        }
+
+        override fun control(on: Boolean) {
+            if (on) host.requestControl(pair) else host.releaseControl(pair)
+        }
+
+        override fun mute(on: Boolean) {
+            muted = on
+        }
+
+        override fun pictureWanted(on: Boolean) {
+            host.videoWanted(pair, on)
+        }
+
+        override fun closed() {
+            stop()
+            onClosed()
+        }
     }
 }
-

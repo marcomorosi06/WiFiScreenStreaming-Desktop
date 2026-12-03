@@ -79,7 +79,7 @@ private class GpuGraph private constructor(
         const val CUDA = "cuda"
         const val READBACK = "readback"
 
-        fun build(opt: Options, mode: String, scale: Int, fps: Int): GpuGraph {
+        fun build(opt: Options, mode: String, target: Long, fps: Int): GpuGraph {
             val g = avfilter.avfilter_graph_alloc() ?: throw IllegalStateException("cannot allocate the filter graph")
             val dev = AVBufferRef(null as Pointer?)
             var ok = false
@@ -103,7 +103,7 @@ private class GpuGraph private constructor(
                     if (code < 0) throw IllegalStateException("cannot link the filters: ${Ff.error(code)}")
                 }
 
-                val size = if (scale >= 100) "" else "w=trunc(iw*$scale/200)*2:h=trunc(ih*$scale/200)*2:"
+                val size = if (target == 0L) "" else "w=${target shr 16}:h=${target and 0xFFFF}:"
                 var last = filter(
                     "ddagrab", "grab",
                     "output_idx=${opt.display.coerceIn(0, 15)}:framerate=${fps.coerceIn(1, 240)}:draw_mouse=1:output_fmt=8bit"
@@ -120,7 +120,7 @@ private class GpuGraph private constructor(
                         val down = filter("hwdownload", "down", null)
                         link(last, down)
                         last = down
-                        if (scale < 100) {
+                        if (target != 0L) {
                             val scaler = filter("scale", "scale", size.removeSuffix(":"))
                             link(last, scaler)
                             last = scaler
@@ -129,7 +129,7 @@ private class GpuGraph private constructor(
                         link(last, shape)
                         last = shape
                     }
-                    else -> if (scale < 100) throw IllegalStateException("the d3d11 route cannot scale")
+                    else -> if (target != 0L) throw IllegalStateException("the d3d11 route cannot scale")
                 }
                 val sink = filter("buffersink", "out", null)
                 link(last, sink)
@@ -179,7 +179,8 @@ class GpuNativeSource(
     private var targetFps = nominalFps
 
     @Volatile
-    private var targetScale = 100
+    /** The exact size the host chose, width << 16 | height; 0: the native size. */
+    private var targetSize = 0L
 
     @Volatile
     private var keyWanted = true
@@ -219,10 +220,10 @@ class GpuNativeSource(
         }
     }
 
-    override fun configure(bitrate: Long, fps: Int, scalePercent: Int) {
+    override fun configure(width: Int, height: Int, bitrate: Long, fps: Int) {
         targetBitrate = bitrate.coerceAtLeast(50_000L)
         targetFps = fps.coerceIn(1, nominalFps)
-        targetScale = scalePercent.coerceIn(10, 100)
+        targetSize = if (width == sourceWidth && height == sourceHeight) 0L else (width.toLong() shl 16) or height.toLong()
     }
 
     override fun requestKeyframe() {
@@ -243,14 +244,14 @@ class GpuNativeSource(
     private fun encoderBitrate(): Long = (targetBitrate * nominalFps / targetFps.coerceAtLeast(1)).coerceAtMost(targetBitrate * 12)
 
     /** A graph and an encoder for this scale, trying the routes from the fastest down. */
-    private fun openRoute(scale: Int): Pair<GpuGraph, VideoEncoder> {
+    private fun openRoute(target: Long): Pair<GpuGraph, VideoEncoder> {
         val hevc = codec == Wfss.CODEC_H265
         var last: Throwable? = null
         for (mode in listOf(GpuGraph.D3D11, GpuGraph.CUDA, GpuGraph.READBACK)) {
-            if (mode == GpuGraph.D3D11 && scale < 100) continue
+            if (mode == GpuGraph.D3D11 && target != 0L) continue
             var graph: GpuGraph? = null
             try {
-                graph = GpuGraph.build(opt, mode, scale, nominalFps * oversample)
+                graph = GpuGraph.build(opt, mode, target, nominalFps * oversample)
                 val frames = if (graph.onCard) avfilter.av_buffersink_get_hw_frames_ctx(graph.outlet) else null
                 if (graph.onCard && (frames == null || frames.isNull)) throw IllegalStateException("the frames did not stay on the card")
                 val format = when (mode) {
@@ -274,13 +275,13 @@ class GpuNativeSource(
 
     private fun loop(sink: WfssFrameSink) {
         var route: Pair<GpuGraph, VideoEncoder>? = null
-        var scale = -1
+        var size = -1L
         val frame: AVFrame = avutil.av_frame_alloc()
         var lastEncodedUs = 0L
         var startUs = 0L
         val emit: (ByteArray, Int) -> Unit = { data, size ->
             val open = route
-            sink.frame(data, 0, size, System.nanoTime() / 1000L, open?.second?.width ?: 0, open?.second?.height ?: 0, 0)
+            sink.frame(data, 0, size, WfssHost.nowUs(), open?.second?.width ?: 0, open?.second?.height ?: 0, 0)
         }
         try {
             while (running) {
@@ -289,12 +290,12 @@ class GpuNativeSource(
                     continue
                 }
                 var open = route
-                if (open == null || scale != targetScale) {
+                if (open == null || size != targetSize) {
                     open?.second?.close()
                     open?.first?.close()
                     route = null
-                    scale = targetScale
-                    open = openRoute(scale)
+                    size = targetSize
+                    open = openRoute(size)
                     route = open
                     keyWanted = true
                 }

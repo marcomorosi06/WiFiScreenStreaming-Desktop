@@ -10,6 +10,8 @@ This application allows you to send your PC's screen to any device on the same l
 
 ⚠️ **Note:** WiFi Screen Streaming is currently in **BETA**. Features may be incomplete or subject to change.
 
+**Protocol.** The two applications speak **WFSS** and **WFSS-control** on **WFAS v3** (pairing, keys and probes), from the bundle in [`wfss/`](wfss/) (specification `wfss/spec/WFSS_PROTOCOL.md` and reference implementation), used unmodified and checked byte for byte against `wfss.sha256`. They no longer speak the previous protocol (WSS and WFAS v2): devices paired with an older version must pair again. As section 0.3 of the specification says, WFSS is experimental: its formal models, a second implementation and the isolated decoder and encoder of the desktop are not finished, and no release build should rely on it yet. What this application does differently from the specification is written in [WFSS_PROTOCOL.md](WFSS_PROTOCOL.md).
+
 ---
 
 # 📸 Overview
@@ -39,14 +41,15 @@ This application allows you to send your PC's screen to any device on the same l
 
 # Privacy
 
-- **Local network only.** It listens only on the Wi-Fi, Ethernet, USB and hotspot interfaces of this PC (never on VPNs, virtual machines, containers, mobile data or IPv6), and connects only to numeric local addresses. It never connects to the Internet: no updates, no statistics, no crash reports. Names are never looked up. *Settings > Network* can narrow it to one interface.
+- **Local network only.** WFSS listens only on the Wi-Fi, Ethernet, USB and hotspot interfaces of this PC (never on VPNs, virtual machines, containers or mobile data): TCP 14114 for the control channel, UDP 14115 for the media, UDP 14114 for the probes and the pairing of WFAS v3. It never connects to the Internet: no updates, no statistics, no crash reports. Names are never looked up. *Settings > Network* can narrow it to one interface.
+- **Nothing is announced.** A paired device finds this PC with probes that only the two devices of the pair can make (WFAS v3); there is no mDNS and no list of devices on the network. Only a pairing window with a PIN sends a beacon, for two minutes.
 - **Nothing of a session is ever written.** The screen, the sound and the keyboard pass through memory while a session runs and are wiped when it ends. The event list lives in memory and is gone when the program closes.
-- **What it stores, and nothing else:** the settings, the key of this PC and the lists of paired devices, readable by your user only. The key is also sealed by the keystore of the system (DPAPI on Windows, the Keychain on macOS, the Secret Service on Linux) where one is reachable. *Settings > Privacy* shows the files, says whether the key is sealed, and erases them all with one button.
+- **What it stores, and nothing else:** the settings, and the archive of WFSS (the pairs: their keys, chains, permissions and the names you gave them), encrypted with a key kept by the Secret Service on Linux (the Keychain on macOS, DPAPI on Windows). A guest pair is never written. *Settings > Privacy* shows the files and erases them all with one button.
 - **You always see who is there.** While someone watches or controls this PC, a red banner (Windows, macOS) or a desktop notification (Linux) says who, with a button to stop at once, and the tray icon changes.
-- **Nobody gets in by default.** Paired devices prove who they are; a device that never paired can only watch, and only after you say yes (or never, as you choose). Control is for paired devices only, and off by default.
-- **A failed check stops, it never downgrades.** When a paired PC answers with a different key, or does not recognise this device, the connection stops and says why, as SSH does. Watching without verification happens only when you choose it.
+- **Nobody gets in by default.** Only paired devices (or a guest you approve for one session) can watch, each as you decided: never, ask every time, or always. Every question waits a second before Yes works, and no answer in 30 s is a no.
+- **Control needs a yes with a code, every time.** It is off by default; the device that asks shows three digits, which you type here. A grant ends after 30 minutes at most, on the lock screen, or with *Stop and revoke*.
 - **The clipboard is never used**, not even to type text sent by the other device.
-- Picture, control and keys are encrypted. The sound uses WFAS v2, which is not encrypted: by default only the receiver of the running session can fetch it, from the same local network. Outside a verified session this program, as a receiver, asks only for uncompressed sound, so nothing from an unverified sender reaches the Opus decoder; it also says that the sound is not encrypted.
+- Picture, sound and control are encrypted and authenticated (WFSS); the frames are checked before the decoder.
 
 How it is built, and where every piece of data lives: [ARCHITECTURE.md](ARCHITECTURE.md). The protocol: [WFSS_PROTOCOL.md](WFSS_PROTOCOL.md).
 
@@ -54,17 +57,17 @@ How it is built, and where every piece of data lives: [ARCHITECTURE.md](ARCHITEC
 
 # 🚀 Getting Started
 
-1. Start the program on the PC and press **Start** on the *Send this screen* page.
-2. On the phone (or another PC), pick the PC from the list or type the address shown.
-3. To pair (needed for control and for being recognised later), press **Pair a device**, type the PIN on the other device and check that both show the same code.
+1. **Pair once.** On the PC, *Share* > **Show a code** (or **Show a PIN**). On the other device, *Pair* > *With a code* and type the 52 characters, or *With a PIN*, pick the PC and type the eight digits, then check that both screens show the same six digits. A guest pair lasts one session and is never written.
+2. **Share.** Press **Start** on the *Share* page. A paired device asks to watch; you answer here, or never have to, as you set for it in *Devices*.
+3. **Watch.** On the *Watch* page pick a paired device and press **Watch**: it is found on the network by itself.
 
-From a terminal: `--cli` runs the transmitter without a window, `--receive <address>` shows another device's screen, `--help` lists every option.
+From a terminal: `--cli` shares without a window (`--pair-code` or `--pair-pin` opens a pairing window there), `--help` lists every option.
 
 ---
 
 # 🛠️ Building from Source
 
-Requires **JDK 21**, CMake and a C compiler (the native audio engine, the Wayland capture, the text input helper and the keystore bridge are built with the program).
+Requires **JDK 21**, CMake and a C compiler (the native audio engine, the Wayland capture, the text input helper and the keystore bridge are built with the program), and **Rust 1.97 or later** with `cargo`: the protocol runs in `native/wfss-host`, a Rust library that drives the bundle in `wfss/` and is built by Gradle (`-Pcargo=/path/to/cargo` picks another cargo).
 
 ```bash
 git clone https://github.com/marcomorosi06/WiFiScreenStreaming-Desktop.git
@@ -86,7 +89,7 @@ sudo pacman -S cmake gcc pkgconf pipewire glib2 libsecret xdg-desktop-portal
 ./gradlew run -PjbrHome=/path/to/jbr
 ```
 
-Your desktop also needs its portal backend (`xdg-desktop-portal-gnome`, `-kde`, `-wlr` or `-hyprland`), which every Wayland desktop installs by default. Without libsecret the program still builds, and the key of this PC stays a plain file only your user can read; the privacy page says so.
+Your desktop also needs its portal backend (`xdg-desktop-portal-gnome`, `-kde`, `-wlr` or `-hyprland`), which every Wayland desktop installs by default, and a running Secret Service (GNOME Keyring, KWallet): the key of the archive lives there, and without it WFSS does not start (section 6.2 of the specification).
 
 ### Windows and macOS
 
@@ -105,12 +108,19 @@ The default ffmpeg build has the hardware encoders and OpenH264. `-Pgpl=true` us
 ### Checks
 
 ```bash
-./gradlew checkWfss checkHandshake checkCrypto
+./gradlew check
+```
+
+`checkWfssBundle` verifies that `wfss/` is exactly the published bundle (every file against `wfss.sha256`); `checkWfssHost` runs the tests of `native/wfss-host`. The end-to-end test of two hosts in two network namespaces needs root:
+
+```bash
+sudo python3 native/wfss-host/tools/netns_setup.py
+cd native/wfss-host && WFSS_NETNS=1 cargo test --test netns
 ```
 
 ### Sound from a virtual cable (legacy)
 
-*Settings > Sound > Sound to send > A virtual cable* (or `--audio-cable`) sends only what programs play to one output device, as the legacy engine of WiFi Audio Streaming does, instead of everything the PC plays. The settings list the output devices (virtual cables first) to choose from; only the chosen one is read, it is never muted, and there is no fallback to any other device. Only output devices are listed, so a microphone cannot be chosen on Linux and Windows.
+*Settings > Sound > Sound to send > A virtual cable* (or `--audio-cable`) sends only what programs play to one output device, instead of everything the PC plays. The settings list the output devices (virtual cables first) to choose from; only the chosen one is read, it is never muted, and there is no fallback to any other device. Only output devices are listed, so a microphone cannot be chosen on Linux and Windows.
 
 - **Windows:** install [VB-Audio Virtual Cable](https://vb-audio.com/Cable/), send the programs to *CABLE Input* and choose *CABLE Input* in the list. It is read by WASAPI loopback, like the native engine does with the default output.
 - **macOS:** install BlackHole 2ch, send the programs to it (or to a multi-output device that includes it) and choose it in the list. macOS asks once to allow the program to use it. Devices that also record (a headset) are marked: what their microphone hears would be sent.

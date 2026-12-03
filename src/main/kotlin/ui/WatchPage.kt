@@ -14,6 +14,7 @@
  * See the Licence for the specific language governing permissions and
  * limitations under the Licence.
  */
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -30,7 +31,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.Lan
+import androidx.compose.material.icons.rounded.Pin
+import androidx.compose.material.icons.rounded.QrCode
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
@@ -48,44 +50,44 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+
+import androidx.compose.ui.text.font.FontFamily
 
 /*
  * Module: ui/watch
  *
- * Watching another device. On the left: what is going on, then the
- * transmitters that announced themselves on the local network and the way
- * to type an address. On the right: the selected one with Watch and the
- * optional PIN, the running session, or the reason a connection was
- * refused. The search runs only while this page is open.
+ * Watching another device (this PC is R). On the left: the paired
+ * devices, and the two ways to pair with one more: type the code it shows,
+ * or pick it among the devices near by that show a PIN (WFAS v3 13.1). On
+ * the right: the selected device with Watch, the pairing in progress, or
+ * the session running. A paired device is found by the probes of WFAS v3,
+ * which only the two devices of the pair can make: nothing is announced.
  */
 
-/** What the right pane of Watch shows when nothing is running. */
 private sealed interface WatchFocus {
-    data class Found(val transmitter: FoundTransmitter) : WatchFocus
-    data object ByAddress : WatchFocus
+    data class Paired(val pair: Int) : WatchFocus
+    data object ByCode : WatchFocus
+    data object ByPin : WatchFocus
 }
 
 @Composable
 fun WatchPage(state: AppState) {
-    // Listening for announcements only while this page is open.
-    DisposableEffect(Unit) {
-        state.startFinder()
-        onDispose { state.stopFinder() }
-    }
     var picked by remember { mutableStateOf<WatchFocus?>(null) }
-    // A transmitter that stopped announcing itself is not offered any more.
     val focus = when (val p = picked) {
-        is WatchFocus.Found -> if (p.transmitter in state.found) p else null
+        is WatchFocus.Paired -> if (state.pairs.any { it.id == p.pair }) p else null
         else -> p
-    } ?: state.found.firstOrNull()?.let { WatchFocus.Found(it) } ?: WatchFocus.ByAddress
+    } ?: state.pairs.firstOrNull()?.let { WatchFocus.Paired(it.id) } ?: WatchFocus.ByCode
+    // The PIN beacons are listened to only while that pane is open.
+    DisposableEffect(focus == WatchFocus.ByPin) {
+        if (focus == WatchFocus.ByPin) state.startBeacons()
+        onDispose { if (focus == WatchFocus.ByPin) state.stopBeacons() }
+    }
 
     TwoPanes(
         list = { WatchList(state, focus) { picked = it } },
         detail = {
-            val refusal = state.receiveRefusal
-            val shown: Any = refusal ?: if (state.receiving) "receiving" else focus
+            val shown: Any = if (state.watching != null) "watching" else if (state.clientPairing != null) "pairing" else focus
             AnimatedContent(
                 targetState = shown,
                 transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(90)) },
@@ -93,10 +95,11 @@ fun WatchPage(state: AppState) {
             ) { now ->
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     when (now) {
-                        is ReceiveRefusal -> RefusalDetail(state, now)
-                        is WatchFocus.Found -> FoundDetail(state, now.transmitter)
-                        WatchFocus.ByAddress -> AddressDetail(state)
-                        else -> ReceivingDetail(state)
+                        "watching" -> WatchingDetail(state)
+                        "pairing" -> ClientPairingDetail(state)
+                        is WatchFocus.Paired -> state.pairs.firstOrNull { it.id == now.pair }?.let { PairedWatchDetail(state, it) }
+                        WatchFocus.ByCode -> CodeDetail(state)
+                        WatchFocus.ByPin -> PinDetail(state)
                     }
                     HowToWatch(state)
                     Spacer(Modifier.height(8.dp))
@@ -107,223 +110,200 @@ fun WatchPage(state: AppState) {
     )
 }
 
-// ----------------------------------------------------------------------
-// The list
-// ----------------------------------------------------------------------
-
 @Composable
 private fun WatchList(state: AppState, focus: WatchFocus, onFocus: (WatchFocus) -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val unverified = state.receiving && state.receivingFrom != null && !state.receivingVerified
     val (blob, colour, onColour) = when {
-        state.receiveRefusal != null || unverified -> Triple(Blob.ALERT, scheme.errorContainer, scheme.onErrorContainer)
-        state.receiving && state.receivingFrom != null -> Triple(Blob.LIVE, scheme.primary, scheme.onPrimary)
-        state.receiving -> Triple(Blob.WAITING, scheme.primaryContainer, scheme.onPrimaryContainer)
-        else -> Triple(Blob.LOOKING, scheme.secondaryContainer, scheme.onSecondaryContainer)
+        state.watchOpen -> Triple(Blob.LIVE, scheme.primary, scheme.onPrimary)
+        state.watching != null -> Triple(Blob.LOOKING, scheme.primaryContainer, scheme.onPrimaryContainer)
+        else -> Triple(Blob.CIRCLE, scheme.secondaryContainer, scheme.onSecondaryContainer)
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        MorphingBlob(blob, colour, Modifier.size(60.dp), spin = !state.receiving || state.receivingFrom == null) {
+        MorphingBlob(blob, colour, Modifier.size(60.dp), spin = state.watching != null && !state.watchOpen) {
             Icon(Icons.Rounded.Visibility, contentDescription = null, tint = onColour, modifier = Modifier.size(26.dp))
         }
         Spacer(Modifier.width(16.dp))
         PaneTitle(
-            title = when {
-                state.receiving -> state.receivingFrom?.let { "Watching $it" } ?: "Connecting"
-                state.receiveRefusal != null -> "Not connected"
-                else -> "Watch another device"
-            },
-            detail = when {
-                state.receiving && unverified -> "not verified"
-                state.receiving -> "encrypted"
-                else -> "looking on the local network"
-            }
+            title = if (state.watching != null) state.watchStatus.ifEmpty { "Connecting" } else "Watch another device",
+            detail = if (state.watching != null) "encrypted, verified by the pair" else "paired devices only"
         )
     }
-    if (state.receiving) {
+    if (state.watching != null) {
         Spacer(Modifier.height(4.dp))
-        Button(onClick = { state.stopReceiving() }, colors = dangerColors(), shape = groupShape(0, 1)) { Text("Disconnect") }
+        Button(onClick = { state.stopWatching() }, colors = dangerColors(), shape = groupShape(0, 1)) { Text("Stop watching") }
     }
 
-    Overline("On this network")
-    if (state.found.isEmpty()) {
-        Row(Modifier.padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            PulseDot(MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.width(12.dp))
-            Hint("Looking for transmitters. Only what they announce here is shown, and only while this page is open.")
-        }
-    }
-    for (t in state.found) {
+    Overline("Paired devices")
+    if (state.pairs.isEmpty()) Hint("No device yet: pair with one below.")
+    for (p in state.pairs) {
         ListRow(
-            title = t.name,
-            detail = "${t.address}:${t.port}",
+            title = p.name.ifEmpty { "(no name)" },
+            detail = if (p.suspect || p.blockedAsWatcher) "ALARM: pair again" else "code ${p.code}",
             monoDetail = true,
-            selected = !state.receiving && focus == WatchFocus.Found(t),
-            onClick = { onFocus(WatchFocus.Found(t)) },
-            leading = { Avatar(t.name, live = state.receiving && state.receivingFrom == t.name) }
+            selected = focus == WatchFocus.Paired(p.id),
+            onClick = { onFocus(WatchFocus.Paired(p.id)) },
+            leading = { Avatar(p.name.ifEmpty { p.code }, live = state.watching == p.id && state.watchOpen) }
         )
     }
 
-    Overline("By hand")
+    Overline("Pair with a device")
     ListRow(
-        title = "By address",
-        detail = "a numeric address of the local network",
-        selected = !state.receiving && focus == WatchFocus.ByAddress,
-        onClick = { onFocus(WatchFocus.ByAddress) },
-        leading = { RowIcon(Icons.Rounded.Lan) }
+        title = "Type its code",
+        detail = "the 52 characters it shows (Share, Show a code)",
+        selected = focus == WatchFocus.ByCode,
+        onClick = { onFocus(WatchFocus.ByCode) },
+        leading = { RowIcon(Icons.Rounded.QrCode) }
+    )
+    ListRow(
+        title = "With a PIN",
+        detail = "pick it among the devices near by that show a PIN",
+        selected = focus == WatchFocus.ByPin,
+        onClick = { onFocus(WatchFocus.ByPin) },
+        leading = { RowIcon(Icons.Rounded.Pin) }
     )
 }
 
-// ----------------------------------------------------------------------
-// The detail
-// ----------------------------------------------------------------------
-
-/** A transmitter that announced itself: Watch, or pair while connecting. */
 @Composable
-private fun FoundDetail(state: AppState, t: FoundTransmitter) {
-    var pin by remember(t) { mutableStateOf("") }
-    PaneTitle(t.name, "${t.address}:${t.port}", mono = true)
-    Spacer(Modifier.height(4.dp))
-    Button(onClick = { state.receive(t.address, t.port, null, listedAs = t.name) }, enabled = !state.receiving, shape = groupShape(0, 1)) {
+private fun PairedWatchDetail(state: AppState, p: WfssPair) {
+    PaneTitle(p.name.ifEmpty { "(no name)" }, "code of the pair ${p.code}", mono = true)
+    val blocked = p.suspect || p.blockedAsWatcher
+    if (blocked) Warning("Alarm on this pair: nothing is opened with it. Remove it (Devices) and pair again.")
+    Button(onClick = { state.watch(p.id) }, enabled = !blocked && state.watching == null && state.hostReady, shape = groupShape(0, 1)) {
         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
         Text("Watch")
     }
-    Overline("Pair while connecting")
-    Hint("Only the first time: on the transmitter press \"Pair a device\", type the eight digits it shows, then compare the code both screens show.")
-    PinRow(pin, { pin = it }, enabled = !state.receiving) { state.receive(t.address, t.port, pin, listedAs = t.name) }
+    Hint("This PC looks for it on the network with probes that only the two devices can make, for up to two minutes.")
 }
 
-/** An address typed by hand. Names are never looked up. */
+/** Pairing by typing the code the other device shows. */
 @Composable
-private fun AddressDetail(state: AppState) {
-    var address by remember { mutableStateOf("") }
-    var port by remember { mutableStateOf(state.options.port.toString()) }
-    var pin by remember { mutableStateOf("") }
-    PaneTitle("By address", "A numeric address of the local network, as the transmitter shows it. Names are never looked up.")
-    Spacer(Modifier.height(4.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(
-            value = address,
-            onValueChange = { address = it.filter { c -> c.isDigit() || c == '.' }.take(15) },
-            label = { Text("Address") },
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.width(200.dp)
-        )
-        OutlinedTextField(
-            value = port,
-            onValueChange = { port = it.filter { c -> c.isDigit() }.take(5) },
-            label = { Text("Port") },
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.width(100.dp)
-        )
-    }
+private fun CodeDetail(state: AppState) {
+    var code by remember { mutableStateOf("") }
+    var guest by remember { mutableStateOf(false) }
+    PaneTitle("Pair with a code", "On the other device: Share, Show a code. Type the 52 characters here; dashes and spaces do not matter.")
     OutlinedTextField(
-        value = pin,
-        onValueChange = { pin = it.filter { c -> c.isDigit() }.take(8) },
-        label = { Text("PIN to pair (only the first time)") },
+        value = code,
+        onValueChange = { code = it.uppercase().filter { c -> c.isLetterOrDigit() || c == '-' || c == ' ' || c == ':' }.take(80) },
+        label = { Text("Code") },
         singleLine = true,
         shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.width(310.dp)
+        textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+        modifier = Modifier.width(520.dp)
     )
+    SwitchSetting("As a guest", "Only for one session; nothing is written on either device.", guest) { guest = it }
     Button(
-        onClick = { state.receive(address, port.toIntOrNull()?.coerceIn(1, 65535) ?: state.options.port, pin.ifBlank { null }) },
-        enabled = !state.receiving && address.isNotBlank() && (pin.isEmpty() || pin.length == 8),
+        onClick = { state.pairWithCode(code, guest) },
+        enabled = code.count { it.isLetterOrDigit() } >= 52 && state.hostReady,
         shape = groupShape(0, 1)
     ) {
-        Icon(if (pin.isBlank()) Icons.Rounded.PlayArrow else Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+        Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
-        Text(if (pin.isBlank()) "Watch" else "Pair and watch")
+        Text("Pair")
     }
 }
 
-/** The session being received: from whom, whether it is verified, what it is doing. */
+/** Pairing with a PIN: the devices near by that show one, and the eight digits. */
 @Composable
-private fun ReceivingDetail(state: AppState) {
-    val unverified = state.receivingFrom != null && !state.receivingVerified
-    PaneTitle(state.receivingFrom ?: "Connecting", if (state.receivingVerified) "paired, verified" else null)
-    if (unverified) {
-        Warning("Not verified: this PC never paired with that transmitter. Compare the code shown in the viewer with the one on the transmitter.")
-    }
-    if (state.receivingStatus.isNotEmpty()) {
-        Text(state.receivingStatus, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
-    }
-}
-
-/**
- * A transmitter that did not prove to be a paired one. Nothing was opened.
- * Pairing with its PIN is the way forward; watching it anyway is offered
- * only as a separate, deliberate step, and when it looks like impersonation
- * that step takes a second confirmation.
- */
-@Composable
-private fun RefusalDetail(state: AppState, refusal: ReceiveRefusal) {
-    var sure by remember(refusal) { mutableStateOf(false) }
-    var pin by remember(refusal) { mutableStateOf("") }
-    PaneTitle(if (refusal.suspicious) "This may not be the device you think" else "Not a paired transmitter", "${refusal.address}:${refusal.port}", mono = true)
-    if (refusal.suspicious) {
-        Warning(
-            "${refusal.address} answered with an identity this PC does not know" +
-                (refusal.listedAs?.let { ", under the name \"$it\" of a paired transmitter" } ?: "") +
-                ". Someone on this network may be answering in its place. Do not type passwords in what it shows."
-        )
-    }
-    Text(refusal.why, style = MaterialTheme.typography.bodyLarge)
-    refusal.fingerprint?.let { Field("Identity that answered", it, mono = true) }
-
-    Overline("Pair with the PIN")
-    Hint("On the transmitter press \"Pair a device\": it shows eight digits. Type them here, then compare the code both screens show before saying yes.")
-    PinRow(pin, { pin = it }, enabled = !state.receiving) { state.receive(refusal.address, refusal.port, pin, listedAs = refusal.listedAs) }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { state.dismissRefusal() }) { Text("Close") }
-        if (!refusal.suspicious || sure) {
-            TextButton(onClick = { state.watchUnverified(refusal) }) {
-                Text(if (refusal.suspicious) "Yes, watch it unverified" else "Watch without verification")
-            }
-        } else {
-            TextButton(onClick = { sure = true }) { Text("Watch anyway...") }
+private fun PinDetail(state: AppState) {
+    var chosen by remember { mutableStateOf<WfssBeacon?>(null) }
+    var pin by remember { mutableStateOf("") }
+    var guest by remember { mutableStateOf(false) }
+    PaneTitle("Pair with a PIN", "On the other device: Share, Show a PIN. Pick it here, type its eight digits, then compare the six digits both screens show.")
+    if (state.beacons.isEmpty()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PulseDot(MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(12.dp))
+            Hint("Looking for devices that show a PIN. Their names are declared by them and not verified.")
         }
     }
-}
-
-/** Eight digits and the button that pairs with them. */
-@Composable
-private fun PinRow(pin: String, onPin: (String) -> Unit, enabled: Boolean, onPair: () -> Unit) {
+    for (b in state.beacons) {
+        ListRow(
+            title = b.name.ifEmpty { "(no name)" },
+            detail = b.address + if (b.used != 0) "  (already used)" else "",
+            monoDetail = true,
+            selected = chosen?.nonce?.contentEquals(b.nonce) == true,
+            onClick = { chosen = b },
+            leading = { Avatar(b.name.ifEmpty { b.address }) }
+        )
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(
             value = pin,
-            onValueChange = { onPin(it.filter { c -> c.isDigit() }.take(8)) },
+            onValueChange = { pin = it.filter { c -> c.isDigit() }.take(8) },
             label = { Text("PIN") },
             singleLine = true,
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.width(180.dp)
         )
-        Button(onClick = onPair, enabled = enabled && pin.length == 8, shape = groupShape(0, 1)) {
+        Button(
+            onClick = { chosen?.let { state.pairWithPin(it, pin, guest) } },
+            enabled = chosen != null && pin.length == 8 && state.hostReady,
+            shape = groupShape(0, 1)
+        ) {
             Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Pair and watch")
+            Text("Pair")
+        }
+    }
+    SwitchSetting("As a guest", "Only for one session; nothing is written on either device.", guest) { guest = it }
+}
+
+/** A pairing in progress, its comparison of the six digits, or why it failed. */
+@Composable
+private fun ClientPairingDetail(state: AppState) {
+    val c = state.clientPairing ?: return
+    when (c.stage) {
+        "compare" -> {
+            PaneTitle("Same six digits on the other device?")
+            Text("%06d".format(c.code ?: 0).chunked(3).joinToString(" "), style = MaterialTheme.typography.displaySmall, fontFamily = FontFamily.Monospace)
+            Hint(if (c.pin) "Say yes only if the other device shows exactly these digits." else "With a code the check is already made; the digits are shown to compare all the same.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { state.confirmPairCode(false) }) { Text("They are different") }
+                OutlinedButton(onClick = { state.confirmPairCode(true) }) { Text("They are the same") }
+            }
+        }
+        "failed" -> {
+            PaneTitle("Not paired")
+            Text(c.failed ?: "the pairing did not complete", style = MaterialTheme.typography.bodyLarge)
+            OutlinedButton(onClick = { state.cancelClientPairing() }) { Text("Close") }
+        }
+        else -> {
+            PaneTitle(if (c.stage == "waiting") "Waiting for the other device" else "Pairing")
+            Hint(if (c.stage == "waiting") "The pairing starts when the window of the other device is found on this network." else "The other device asks its person; then both screens show six digits.")
+            OutlinedButton(onClick = { state.cancelClientPairing() }) { Text("Cancel") }
         }
     }
 }
 
-/** Sound, control and profile: how the next session is asked for. */
+@Composable
+private fun WatchingDetail(state: AppState) {
+    val p = state.pairs.firstOrNull { it.id == state.watching }
+    PaneTitle(p?.name ?: "Watching", p?.code?.let { "code of the pair $it" }, mono = true)
+    Text(state.watchStatus, style = MaterialTheme.typography.bodyLarge)
+    Hint("The picture opens in its own window. WFSS never asks you for a password inside the remote screen. If you see the band, you are typing on the computer of ${p?.name ?: "the other device"}.")
+}
+
+/** Sound and control: how the next session is asked for. */
 @Composable
 private fun HowToWatch(state: AppState) {
     val o = state.options
     Overline("How to watch")
-    SwitchSetting("Play the sound", "WFAS, on the local network only.", o.rxAudio) { state.update(o.copy(rxAudio = it)) }
+    SwitchSetting("Play the sound", "Encrypted like the picture.", o.rxAudio) { state.update(o.copy(rxAudio = it)) }
     SwitchSetting(
-        "Ask to control the other device",
-        "Experimental. Only with a transmitter this PC paired with, only if that side allows it, and only while the Control button of the viewer is on.",
+        "Ask for control when possible",
+        "The session is opened with control possible; control itself is asked from the viewer, and the person on the other device types the code shown there.",
         o.rxControl
     ) { on ->
         if (on) state.controlWarning = { state.update(state.options.copy(rxControl = true)) } else state.update(o.copy(rxControl = false))
     }
-    Choice(
-        "Preferred profile",
-        "What matters most when the network is tight. The transmitter may keep its own.",
-        listOf("" to "Transmitter's") + WfssProfile.entries.map { it.key to it.label },
-        o.rxProfile
-    ) { state.update(o.copy(rxProfile = it)) }
+    Folded("More", "Sound delay: ${o.rxSoundDelay} ms") {
+        Choice(
+            "Sound delay",
+            "The sound kept ready before the speakers of this PC. Less: the sound follows the picture more closely, " +
+                "but a busy Wi-Fi makes gaps. From the next time you watch.",
+            SOUND_DELAYS.map { it to "$it ms" },
+            o.rxSoundDelay
+        ) { state.update(o.copy(rxSoundDelay = it)) }
+    }
 }

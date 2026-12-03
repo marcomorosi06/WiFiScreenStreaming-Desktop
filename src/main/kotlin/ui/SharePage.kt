@@ -14,6 +14,7 @@
  * See the Licence for the specific language governing permissions and
  * limitations under the Licence.
  */
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -31,17 +32,20 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Mouse
+import androidx.compose.material.icons.rounded.Pin
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.QrCode
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,43 +57,36 @@ import androidx.compose.ui.unit.dp
 /*
  * Module: ui/share
  *
- * Sharing this PC. On the left: what is going on (a shape that says it),
- * Start or Stop, then this PC, the device watching now and the paired
- * devices, with the row that pairs one more. On the right: whatever is selected there.
+ * Sharing this PC (this PC is T). On the left: what is going on, Start or
+ * Stop, the two ways to pair one more device (a code or a PIN, WFAS v3
+ * section 13), who is watching now and the paired devices. On the right:
+ * whatever is selected there. Who may watch, and whether a question is
+ * asked, is set for each paired device.
  */
 
-/** What the right pane of Share shows. */
 private sealed interface ShareFocus {
     data object ThisPc : ShareFocus
-    data object Session : ShareFocus
-    data class Paired(val device: Device) : ShareFocus
+    data class Viewer(val id: Long) : ShareFocus
+    data class Paired(val pair: Int) : ShareFocus
 }
 
 @Composable
 fun SharePage(state: AppState) {
     var focus by remember { mutableStateOf<ShareFocus>(ShareFocus.ThisPc) }
-    // A viewer that arrives takes the focus; when it leaves, the focus goes back to this PC.
-    LaunchedEffect(state.client) { focus = if (state.client != null) ShareFocus.Session else ShareFocus.ThisPc }
-    // A device removed elsewhere cannot stay selected.
-    LaunchedEffect(state.deviceList) {
-        val shown = focus
-        if (shown is ShareFocus.Paired && shown.device !in state.deviceList) focus = ShareFocus.ThisPc
+    val shown = when (val f = focus) {
+        is ShareFocus.Viewer -> if (state.viewers.any { it.id == f.id }) f else ShareFocus.ThisPc
+        is ShareFocus.Paired -> if (state.pairs.any { it.id == f.pair }) f else ShareFocus.ThisPc
+        else -> f
     }
-    LaunchedEffect(Unit) { state.refreshDevices() }
-
     TwoPanes(
-        list = { ShareList(state, focus) { focus = it } },
+        list = { ShareList(state, shown) { focus = it } },
         detail = {
-            AnimatedContent(
-                targetState = focus,
-                transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(90)) },
-                label = "shareDetail"
-            ) { shown ->
+            AnimatedContent(shown, transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(90)) }, label = "shareDetail") { now ->
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    when (shown) {
+                    when (now) {
                         ShareFocus.ThisPc -> ThisPcDetail(state)
-                        ShareFocus.Session -> SessionDetail(state)
-                        is ShareFocus.Paired -> PairedDetail(state, shown.device)
+                        is ShareFocus.Viewer -> state.viewers.firstOrNull { it.id == now.id }?.let { ViewerDetail(state, it) }
+                        is ShareFocus.Paired -> state.pairs.firstOrNull { it.id == now.pair }?.let { PairDetail(state, it) }
                     }
                     Spacer(Modifier.height(8.dp))
                     EventList(state)
@@ -99,18 +96,15 @@ fun SharePage(state: AppState) {
     )
 }
 
-// ----------------------------------------------------------------------
-// The list
-// ----------------------------------------------------------------------
-
 @Composable
 private fun ShareList(state: AppState, focus: ShareFocus, onFocus: (ShareFocus) -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val watched = state.client != null
+    val watched = state.viewers.any { it.admitted }
     val (blob, colour, onColour) = when {
+        state.controlled -> Triple(Blob.ALERT, scheme.errorContainer, scheme.onErrorContainer)
         watched -> Triple(Blob.LIVE, scheme.primary, scheme.onPrimary)
         state.running -> Triple(Blob.WAITING, scheme.primaryContainer, scheme.onPrimaryContainer)
-        else -> Triple(Blob.CIRCLE, tileColor(), scheme.onSurfaceVariant)
+        else -> Triple(Blob.CIRCLE, scheme.secondaryContainer, scheme.onSecondaryContainer)
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         MorphingBlob(blob, colour, Modifier.size(60.dp), spin = state.running && !watched) {
@@ -119,166 +113,119 @@ private fun ShareList(state: AppState, focus: ShareFocus, onFocus: (ShareFocus) 
         Spacer(Modifier.width(16.dp))
         PaneTitle(
             title = when {
-                watched -> "${state.client} is watching"
+                state.controlled -> "Controlled"
+                watched -> "Watched"
                 state.running -> "Sharing this PC"
                 else -> "Not sharing"
             },
-            detail = if (state.running) state.recommended ?: "no local network right now" else "Nothing listens until you start",
-            mono = state.running && state.recommended != null
+            detail = when {
+                state.hostError != null -> "WFSS unavailable"
+                state.running -> if (state.listening > 0) "paired devices can find it" else "no local network right now"
+                else -> "nothing listens until you start"
+            }
         )
     }
-    Spacer(Modifier.height(4.dp))
+    state.hostError?.let { Warning(it) }
     if (state.running) {
         Button(onClick = { state.stop() }, shape = groupShape(0, 1), colors = dangerColors()) {
             Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Stop sharing")
+            Text("Stop")
         }
     } else {
-        Button(onClick = { state.start() }, shape = groupShape(0, 1)) {
+        Button(onClick = { state.start() }, enabled = state.hostReady, shape = groupShape(0, 1)) {
             Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Start sharing")
+            Text("Start")
         }
     }
 
-    Overline("This PC")
     ListRow(
-        title = "Address and access",
-        detail = accessSummary(state.options),
+        title = "This PC",
+        detail = deviceName(state.options),
         selected = focus == ShareFocus.ThisPc,
         onClick = { onFocus(ShareFocus.ThisPc) },
         leading = { RowIcon(Icons.Rounded.Computer) }
     )
 
-    state.client?.let { who ->
+    Overline("Pair a device")
+    ListRow(
+        title = "Show a code",
+        detail = "the other device types it, or reads it from the screen",
+        selected = false,
+        onClick = { state.openPairing(pin = false) },
+        leading = { RowIcon(Icons.Rounded.QrCode) }
+    )
+    ListRow(
+        title = "Show a PIN",
+        detail = "eight digits; both screens then show the same six",
+        selected = false,
+        onClick = { state.openPairing(pin = true) },
+        leading = { RowIcon(Icons.Rounded.Pin) }
+    )
+
+    if (state.viewers.isNotEmpty()) {
         Overline("Watching now")
-        ListRow(
-            title = who,
-            detail = state.stats?.live?.let { if (it.verified) "paired, verified" else "not paired: this session only" } ?: "starting",
-            selected = focus == ShareFocus.Session,
-            onClick = { onFocus(ShareFocus.Session) },
-            leading = { Avatar(who, live = true) }
-        ) {
-            PulseDot(MaterialTheme.colorScheme.primary)
+        for (v in state.viewers) {
+            ListRow(
+                title = v.name.ifEmpty { "(no name)" },
+                detail = when {
+                    v.controlling -> "controls this PC"
+                    !v.admitted -> "waiting for your yes"
+                    v.guest -> "guest, declared name"
+                    else -> "watching"
+                },
+                selected = focus == ShareFocus.Viewer(v.id),
+                onClick = { onFocus(ShareFocus.Viewer(v.id)) },
+                leading = { Avatar(v.name, live = v.admitted) }
+            )
         }
+        OutlinedButton(onClick = { state.stopAll() }) { Text("Close everything") }
     }
 
     Overline("Paired devices")
-    for (device in state.deviceList) {
+    if (state.pairs.isEmpty()) Hint("None yet: pair one with a code or a PIN.")
+    for (p in state.pairs) {
         ListRow(
-            title = device.name,
-            detail = if (state.options.input) "may watch and control" else "may watch at any time",
-            selected = (focus as? ShareFocus.Paired)?.device == device,
-            onClick = { onFocus(ShareFocus.Paired(device)) },
-            leading = { Avatar(device.name) }
+            title = p.name.ifEmpty { "(no name)" },
+            detail = pairSummary(p),
+            selected = focus == ShareFocus.Paired(p.id),
+            onClick = { onFocus(ShareFocus.Paired(p.id)) },
+            leading = { Avatar(p.name.ifEmpty { p.code }) }
         )
     }
-    PairRow(state)
 }
 
-/** One line on who may do what, under "Address and access". */
-private fun accessSummary(o: Options): String = when (o.watch) {
-    WATCH_PAIRED -> "only paired devices may watch"
-    WATCH_OPEN -> "anyone on this network may watch"
-    else -> "others ask before watching"
-}
-
-// ----------------------------------------------------------------------
-// The detail
-// ----------------------------------------------------------------------
-
-/** Where to connect, what this PC is, who may watch and control it. */
 @Composable
 private fun ThisPcDetail(state: AppState) {
     val o = state.options
-    PaneTitle("This PC", state.fingerprint?.let { "fingerprint $it" } ?: "no key yet: it is made the first time you pair", mono = state.fingerprint != null)
-    Spacer(Modifier.height(6.dp))
-    if (state.running) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FigureTile("Connect to", state.recommended ?: "none", "the address of the local network", Modifier.weight(1f))
-            FigureTile("Port", "${o.port}", "control, encrypted", Modifier.weight(1f))
+    PaneTitle("This PC", "declared to a device when pairing: ${deviceName(o)}")
+    state.stats?.let { s ->
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            FigureTile("Picture", "${s.width}x${s.height}", "${s.fps} fps", Modifier.weight(1f))
+            FigureTile("Bitrate", "%.1f Mbps".format(s.mbps), s.encoder, Modifier.weight(1f))
         }
-        if (state.addresses.size > 1) Hint("Addresses of this PC: " + state.addresses.joinToString("   ") { "$it" })
-    } else {
-        Hint("Nothing listens until you press Start, and only on the addresses of the local network.")
     }
-
-    Overline("Access")
-    val locked = state.running
-    if (locked) Hint("Stop sharing to change these.")
-    Choice(
-        "Devices that never paired",
-        when (o.watch) {
-            WATCH_PAIRED -> "Only paired devices can open a session."
-            WATCH_OPEN -> "Anyone on the local network can watch, without asking. Not recommended."
-            else -> "They may watch after you say yes here, one at a time. Never while a pairing PIN is on screen."
-        },
-        listOf(WATCH_PAIRED to "Never", WATCH_ASK to "Ask me", WATCH_OPEN to "Always"),
-        o.watch,
-        !locked
-    ) { state.update(o.copy(watch = it)) }
-    SwitchSetting(
-        "Paired devices may control this PC",
-        "Experimental. Never devices that only watch." + if (LinuxDesktop.isLinux) " On Wayland the desktop asks once more in its own dialog." else "",
-        o.input,
-        !locked
-    ) { on ->
-        if (on) state.controlWarning = { state.update(state.options.copy(input = true)) } else state.update(o.copy(input = false))
-    }
-    if (o.audioPort > 0) {
-        FactRow(
-            Icons.Rounded.GraphicEq,
-            "Sound",
-            if (o.audioOpen) "Goes to every WiFi Audio Streaming client of the network, not encrypted." else "Goes to the viewer only."
-        )
-    }
-    if (o.watch == WATCH_OPEN) Warning("Anyone on this network can watch this screen without asking.")
-    if (o.audioPort > 0 && o.audioOpen) Warning("The sound is open to every WiFi Audio Streaming client of the network, and WFAS is not encrypted.")
+    if (state.addresses.isNotEmpty()) Hint("Addresses of this PC: " + state.addresses.joinToString("   ") { it.address })
+    FactRow(Icons.Rounded.Shield, "Pairs and keys", "in an archive encrypted with a key kept by ${DesktopArchive.label}")
+    FactRow(Icons.Rounded.Visibility, "Who may watch", "only paired devices, each as you set it: never, ask every time, always")
+    FactRow(Icons.Rounded.Mouse, "Control", if (o.input) "may be asked, with a yes and a code every time (not proved on any desktop yet)" else "off (Settings, Access)")
+    FactRow(Icons.Rounded.GraphicEq, "Sound", if (o.audioInternal) "shared with the picture, encrypted" else "off")
+    FactRow(Icons.Rounded.Key, "Discovery", "no announcements: a paired device finds this PC with probes only it can make")
 }
 
-/** The device watching now: what it receives and how the network carries it. */
 @Composable
-private fun SessionDetail(state: AppState) {
-    val who = state.client ?: return
-    val live = state.stats?.live
-    PaneTitle(who, live?.let { if (it.verified) "paired, verified  -  ${it.peer}" else "not paired, watching this session only  -  ${it.peer}" } ?: "starting the session")
-    Spacer(Modifier.height(6.dp))
-    if (live == null) {
-        Hint("The first picture is on its way.")
-        return
-    }
+private fun ViewerDetail(state: AppState, v: WfssViewer) {
+    PaneTitle(v.name.ifEmpty { "(no name)" }, v.address, mono = true)
+    if (v.guest) Hint("A guest: the name was declared by that device and is not verified.")
+    Field("State", when {
+        v.controlling -> "controls this PC"
+        !v.admitted -> "waiting for your yes"
+        else -> "watching" + if (v.audio) " and listening" else ""
+    })
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FigureTile("Picture", "${live.width}x${live.height}", "${live.fps} fps, ${Wfss.codecName(live.codec)}", Modifier.weight(1f))
-        FigureTile("Network", mbps(live.sentBps), "loss %.1f%%, estimate %s".format(live.lossPermille / 10.0, mbps(live.estimate)), Modifier.weight(1f))
-        FigureTile("Delay", "${live.rttMs} ms", live.profile.label, Modifier.weight(1f))
+        Button(onClick = { state.kick(v) }, colors = dangerColors()) { Text("Remove") }
+        if (v.controlling) OutlinedButton(onClick = { state.stopAndRevoke() }) { Text("Stop and revoke") }
     }
-    if (live.starved) Warning("The network is too slow for the fixed settings: set them to Auto to let the picture adapt.")
-    state.stats?.times?.let {
-        Hint("this PC: capture %.1f ms, convert %.1f ms, encode %.1f ms".format(it.grab, it.convert, it.encode))
-    }
-
-    Overline("This device may")
-    FactRow(
-        Icons.Rounded.Visibility,
-        "Watch",
-        if (live.verified) "At any time, without asking: it is paired." else "This session only: it never paired with this PC."
-    )
-    FactRow(
-        Icons.Rounded.Mouse,
-        "Control this PC",
-        if (live.verified && state.options.input) "Yes, while it asks for it. Experimental, not audited." else "No."
-    )
-}
-
-/** A paired device: its name, its identity, rename and remove. */
-@Composable
-private fun PairedDetail(state: AppState, device: Device) {
-    PaneTitle(device.name, device.fingerprint, mono = true)
-    Spacer(Modifier.height(4.dp))
-    DeviceActions(device, onRename = { state.rename(device, it) }, onForget = { state.forget(device) })
-    Overline("This device may")
-    FactRow(Icons.Rounded.Visibility, "Watch this PC", "At any time, without asking, while this PC is sharing.")
-    FactRow(Icons.Rounded.Mouse, "Control this PC", if (state.options.input) "Yes, for all paired devices (Settings, Access). Experimental." else "No.")
-    FactRow(Icons.Rounded.Shield, "What is kept about it", "Its key and its name. No address, no dates, no count of sessions.")
+    Hint("Remove closes its session; with permission Always, its requests pause for 60 s.")
 }

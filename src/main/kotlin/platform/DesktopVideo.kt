@@ -628,7 +628,10 @@ class DesktopVideoSource(
     private var targetFps = nominalFps
 
     @Volatile
-    private var targetScale = 100
+    private var targetWidth = 0
+
+    @Volatile
+    private var targetHeight = 0
 
     @Volatile
     private var keyWanted = true
@@ -662,10 +665,11 @@ class DesktopVideoSource(
         }
     }
 
-    override fun configure(bitrate: Long, fps: Int, scalePercent: Int) {
+    override fun configure(width: Int, height: Int, bitrate: Long, fps: Int) {
         targetBitrate = bitrate.coerceAtLeast(50_000L)
         targetFps = fps.coerceIn(1, nominalFps)
-        targetScale = scalePercent.coerceIn(10, 100)
+        targetWidth = width
+        targetHeight = height
     }
 
     override fun requestKeyframe() {
@@ -703,9 +707,14 @@ class DesktopVideoSource(
         return (targetBitrate * nominalFps / fps).coerceAtMost(targetBitrate * 12)
     }
 
-    private fun outputSize(sourceW: Int, sourceH: Int, scale: Int): Pair<Int, Int> {
-        var w = sourceW.toLong() * scale / 100
-        var h = sourceH.toLong() * scale / 100
+    /**
+     * The size the host chose (section 26: multiples of 16, or the native
+     * size brought down to even), exactly; the native size before it chose.
+     */
+    private fun outputSize(sourceW: Int, sourceH: Int): Pair<Int, Int> {
+        if (targetWidth >= 16 && targetHeight >= 16) return targetWidth to targetHeight
+        var w = sourceW.toLong()
+        var h = sourceH.toLong()
         // Hardware H.264 encoders stop at 4096 on a side.
         val limit = if (codec == Wfss.CODEC_H264 && encoderName != "libx264") 4096L else 8192L
         val longest = max(w, h)
@@ -745,7 +754,7 @@ class DesktopVideoSource(
         val emit: (ByteArray, Int) -> Unit = { data, size ->
             logPackets++
             logBytes += size
-            sink.frame(data, 0, size, System.nanoTime() / 1000L, encoder?.width ?: 0, encoder?.height ?: 0, 0)
+            sink.frame(data, 0, size, WfssHost.nowUs(), encoder?.width ?: 0, encoder?.height ?: 0, 0)
         }
 
         try {
@@ -790,7 +799,7 @@ class DesktopVideoSource(
                 }
 
                 // The encoder follows the size: the screen's, times the scale in force.
-                val (outW, outH) = outputSize(width, height, targetScale)
+                val (outW, outH) = outputSize(width, height)
                 var open = encoder
                 val resized = open == null || open.width != outW || open.height != outH
                 val rateMoved = open != null && !open.live && after >= nextRateReopenUs &&

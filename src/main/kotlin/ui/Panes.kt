@@ -39,6 +39,8 @@ import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -75,8 +77,8 @@ import androidx.compose.ui.unit.sp
  * settings (switches, choices, numbers, text). No page logic lives here.
  */
 
-/** Names are cut where the protocol cuts them. */
-const val NAME_LIMIT = 64
+/** Names are cut where the protocol cuts them: 32 bytes of UTF-8 (WFAS v3 13.2, WFSS 6.5); cleanName cuts at characters. */
+const val NAME_LIMIT = 32
 
 // ----------------------------------------------------------------------
 // Panes
@@ -345,6 +347,34 @@ fun SwitchSetting(title: String, hint: String?, checked: Boolean, enabled: Boole
     }
 }
 
+/**
+ * Settings folded away under one line: closed at every start, opened with
+ * a click. [summary] says what is inside while it is closed.
+ */
+@Composable
+fun Folded(title: String, summary: String, content: @Composable ColumnScope.() -> Unit) {
+    var shown by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { shown = !shown }.padding(vertical = 8.dp, horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                if (!shown) Hint(summary)
+            }
+            Icon(
+                if (shown) androidx.compose.material.icons.Icons.Rounded.ExpandLess else androidx.compose.material.icons.Icons.Rounded.ExpandMore,
+                contentDescription = if (shown) "Fold" else "Unfold",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        androidx.compose.animation.AnimatedVisibility(visible = shown) {
+            Column(Modifier.fillMaxWidth().padding(start = 8.dp), content = content)
+        }
+    }
+}
+
 /** A choice among a few values, all visible at once. */
 @Composable
 fun <T> Choice(title: String, hint: String?, options: List<Pair<T, String>>, selected: T, enabled: Boolean = true, onChange: (T) -> Unit) {
@@ -399,7 +429,7 @@ fun TextSetting(title: String, hint: String?, value: String, enabled: Boolean = 
             value = text,
             onValueChange = {
                 text = it.take(NAME_LIMIT)
-                onChange(WssText.clean(text))
+                onChange(cleanName(text))
             },
             enabled = enabled,
             singleLine = true,

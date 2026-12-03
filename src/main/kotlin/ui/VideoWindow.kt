@@ -41,7 +41,6 @@ import java.awt.image.BufferedImage
 import java.awt.image.DataBufferInt
 import java.nio.ByteOrder
 import javax.swing.BorderFactory
-import javax.swing.ButtonGroup
 import javax.swing.JComponent
 import javax.swing.JFrame
 import javax.swing.JLabel
@@ -105,7 +104,8 @@ class VideoWindow(private val title: String, private val handler: Handler) {
     /** What the window tells the session. Called on the Swing thread. */
     interface Handler {
         fun input(message: InputMessage)
-        fun profile(profile: WfssProfile)
+        /** Ask for control (CONTROL_REQUEST), or leave it (CONTROL_RELEASE). */
+        fun control(on: Boolean)
         fun mute(on: Boolean)
         fun pictureWanted(on: Boolean)
         fun closed()
@@ -158,7 +158,6 @@ class VideoWindow(private val title: String, private val handler: Handler) {
     private val soundButton = Pill("Sound", true)
     private val pictureButton = Pill("Picture", true)
     private val fullButton = Pill("Full screen")
-    private val profileButtons = WfssProfile.entries.associateWith { Pill(it.label) }
     private var bar: JPanel? = null
     private var full = false
 
@@ -205,18 +204,10 @@ class VideoWindow(private val title: String, private val handler: Handler) {
         warning.font = warning.font.deriveFont(Font.BOLD, 12f)
         warning.border = BorderFactory.createEmptyBorder(2, 8, 0, 8)
 
-        val group = ButtonGroup()
         val right = JPanel(FlowLayout(FlowLayout.RIGHT, 6, 8))
         right.isOpaque = false
-        for ((profile, button) in profileButtons) {
-            group.add(button)
-            button.toolTipText = profile.hint
-            button.isFocusable = false
-            button.addActionListener { handler.profile(profile) }
-            right.add(button)
-        }
         soundButton.isFocusable = false
-        soundButton.toolTipText = "The sound travels over WFAS, which is not encrypted: anyone on this network can listen to it"
+        soundButton.toolTipText = "Play the sound of the other device (encrypted like the picture)"
         soundButton.addActionListener { handler.mute(!soundButton.isSelected) }
         pictureButton.isFocusable = false
         pictureButton.toolTipText = "Off: only drive the other device, nothing is encoded or sent"
@@ -225,8 +216,16 @@ class VideoWindow(private val title: String, private val handler: Handler) {
         controlButton.isEnabled = granted
         controlButton.toolTipText = "Send the mouse and keyboard of this PC to the other device"
         controlButton.addActionListener {
-            controlling = controlButton.isSelected && granted
-            if (!controlling) releaseHeld() else picture.requestFocusInWindow()
+            if (controlButton.isSelected) {
+                // A request goes to the other device; the person there
+                // types the code shown here and says yes (section 31.2).
+                handler.control(true)
+                if (granted) picture.requestFocusInWindow()
+            } else {
+                releaseHeld()
+                controlling = false
+                handler.control(false)
+            }
         }
         fullButton.toolTipText = "F11 while control is off"
         fullButton.addActionListener { toggleFull() }
@@ -310,16 +309,8 @@ class VideoWindow(private val title: String, private val handler: Handler) {
         hideBar.restart()
     }
 
-    /** How the session is doing, as the colour of the dot: from the receiver's own numbers. */
-    fun setView(view: WfssView) {
-        val net = view.state
-        val loss = net?.lossPermille ?: 0
-        val rttMs = (net?.rttUs ?: 0L) / 1000
-        val level = when {
-            view.frozen || net?.starved == true || loss > 50 -> 2
-            loss > 10 || rttMs > 120 || view.decoderBehindMs > 100 -> 1
-            else -> 0
-        }
+    /** How the session is doing, as the colour of the dot: 0 smooth, 1 struggling, 2 waiting. */
+    fun setQuality(level: Int) {
         SwingUtilities.invokeLater {
             dot.level = level
             dot.toolTipText = when (level) {
@@ -364,21 +355,27 @@ class VideoWindow(private val title: String, private val handler: Handler) {
         status.toolTipText = text
     }
 
-    fun setProfile(profile: WfssProfile) = SwingUtilities.invokeLater {
-        profileButtons[profile]?.isSelected = true
-    }
-
     /**
      * Control is granted by the other side, and only on a verified session.
      * Even then nothing is sent until the Control button is turned on here.
      */
-    fun setControlGranted(granted: Boolean, active: Boolean) {
+    /**
+     * The state of control in this session (part 5): [possible] when the
+     * session was opened with control (bit 2), [granted] in state 1. The
+     * keys and the pointer go out only while granted and the button is on.
+     */
+    fun setControlGranted(possible: Boolean, granted: Boolean) {
+        if (this.granted && !granted) releaseHeld()
         this.granted = granted
-        controlling = granted && active
+        controlling = granted
         SwingUtilities.invokeLater {
-            controlButton.isEnabled = granted
-            controlButton.isSelected = granted && active
-            if (!granted) controlButton.toolTipText = "This device was not given control: pair with it and allow control there"
+            controlButton.isEnabled = possible
+            controlButton.isSelected = granted || (controlButton.isSelected && possible)
+            controlButton.toolTipText = when {
+                !possible -> "The other device does not offer control in this session"
+                granted -> "You are controlling: turn off to give control back"
+                else -> "Ask the other device for control"
+            }
         }
     }
 
@@ -454,14 +451,14 @@ class VideoWindow(private val title: String, private val handler: Handler) {
         buttons.forEach { handler.input(InputMessage.ButtonUp(it)) }
     }
 
-    /** A point of the window as a position on the other screen, 0 to 1000 on each side. */
+    /** A point of the window as a position on the picture of CONFIG, 0 to 65535 on each side (section 33.3). */
     private fun place(x: Int, y: Int): Pair<Int, Int>? {
         val inverse = toImage ?: return null
         if (drawnW <= 0 || drawnH <= 0) return null
         val at = inverse.transform(Point2D.Double(x.toDouble(), y.toDouble()), null)
-        val px = (at.x / drawnW * 1000).toInt()
-        val py = (at.y / drawnH * 1000).toInt()
-        if (px !in 0..1000 || py !in 0..1000) return null
+        val px = (at.x / drawnW * 65535).toInt()
+        val py = (at.y / drawnH * 65535).toInt()
+        if (px !in 0..65535 || py !in 0..65535) return null
         return px to py
     }
 
@@ -490,7 +487,10 @@ class VideoWindow(private val title: String, private val handler: Handler) {
         }
 
         override fun mouseWheelMoved(e: MouseWheelEvent) {
-            if (e.wheelRotation != 0) send(InputMessage.Scroll(e.wheelRotation.coerceIn(-16, 16)))
+            // High resolution wheels and touchpads give fractions of a notch; Shift turns it sideways, as AWT does.
+            val units = (e.preciseWheelRotation * 120.0).toInt().coerceIn(-1920, 1920)
+            if (units == 0) return
+            send(if (e.isShiftDown) InputMessage.Scroll(0, units) else InputMessage.Scroll(units, 0))
         }
 
         private fun buttonOf(e: MouseEvent): Int? = when (e.button) {

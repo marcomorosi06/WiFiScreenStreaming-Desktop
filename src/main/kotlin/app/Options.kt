@@ -34,46 +34,28 @@ const val THEME_SYSTEM = "system"
 const val TITLE_BAR_PROGRAM = "program"
 const val TITLE_BAR_SYSTEM = "system"
 
-const val LINK_AUTO = "auto"
-const val LINK_USB = "usb"
-const val LINK_WIFI = "wifi"
-
-/** Who may watch without having paired: nobody, after a yes from the person here, anyone. */
-const val WATCH_PAIRED = "paired"
-const val WATCH_ASK = "ask"
-const val WATCH_OPEN = "open"
-
-/** Whether the sound may travel compressed. */
-const val AUDIO_AUTO = "auto"
-const val AUDIO_NEVER = "never"
-const val AUDIO_ALWAYS = "always"
-
 /** Where the sound comes from: what this PC plays (native engine), or a virtual cable (legacy). */
 const val CAPTURE_NATIVE = "native"
 const val CAPTURE_CABLE = "cable"
+
+/** The sound kept ready before the speakers, in milliseconds (receiving). */
+const val SOUND_DELAY_MIN = 20
+const val SOUND_DELAY_MAX = 500
+const val SOUND_DELAY_DEFAULT = 80
+val SOUND_DELAYS = listOf(20, 40, 80, 150, 250)
 
 /**
  * Every setting of the program. Only these are ever written to disk, by
  * Config, without a date and readable by the owner only.
  */
 data class Options(
-    val port: Int = 5000,
+    /** The name declared to a device when pairing (WFAS v3 13.2). */
     val name: String = "",
     val video: Boolean = true,
 
-    // The picture: each dimension Auto between a minimum and the value, or fixed at the value.
+    // The picture: the host chooses the values (section 26) within these maxima.
     val fps: Int = 60,
-    val autoFps: Boolean = true,
-    val minFps: Int = 5,
-    val scale: Int = 100,
-    val autoScale: Boolean = true,
-    val minScale: Int = 50,
-    val bitrate: Long = 10_000_000L,
-    val autoBitrate: Boolean = true,
-    val minBitrate: Long = 300_000L,
-    val maxBitrate: Long = 0L,
-    val profile: String = WfssProfile.DEFAULT.key,
-    val hevc: Boolean = false,
+    val bitrate: Long = 20_000_000L,
 
     // Capture and encoder.
     val dda: Boolean = false,
@@ -88,33 +70,30 @@ data class Options(
     val debugLog: Boolean = false,
 
     // Network.
-    val linkMode: String = LINK_AUTO,
     /** One network interface to listen on, by its system name; empty: the physical ones, automatically. */
     val listenOn: String = "",
-    val mdns: Boolean = true,
 
     // Sound.
-    val audioPort: Int = 0,
-    val audioRate: Int = 48000,
-    val audioChannels: Int = 2,
     val audioInternal: Boolean = true,
     /** CAPTURE_NATIVE, or CAPTURE_CABLE: read the output device named in audioCable (platform/AudioCable). */
     val audioCapture: String = CAPTURE_NATIVE,
     /** The output device to read (a virtual cable, usually); empty: the usual one of this system (VirtualCable.defaultDevice). */
     val audioCable: String = "",
     val audioMuteLocal: Boolean = false,
-    val audioCompression: String = AUDIO_AUTO,
-    val audioOpusBitrate: Long = 0L,
-    val audioOpen: Boolean = false,
 
-    // Who may do what.
+    // Who may do what (the settings of section 6.7 live in the archive; these mirror them).
+    /** Control may be asked on this desktop: conditions 3 and 4 of section 31.1, which no desktop has proved yet (section 38). */
     val input: Boolean = false,
-    val watch: String = WATCH_ASK,
+    val maxViewers: Int = 4,
+    val multicast: Boolean = false,
+    val dscp: Boolean = true,
+    val superBlocked: Boolean = false,
 
     // Receiving.
     val rxAudio: Boolean = true,
     val rxControl: Boolean = false,
-    val rxProfile: String = "",
+    /** Milliseconds of sound kept ready before the speakers (SOUND_DELAYS in the interface, 20 to 500 here). */
+    val rxSoundDelay: Int = SOUND_DELAY_DEFAULT,
 
     // Window.
     val theme: String = THEME_SYSTEM,
@@ -123,31 +102,20 @@ data class Options(
     val startMinimized: Boolean = false,
     /** Linux: TITLE_BAR_PROGRAM or TITLE_BAR_SYSTEM; read once, at start. */
     val titleBar: String = TITLE_BAR_PROGRAM
-) {
+)
 
-    /** The sound may be compressed when both sides agree. */
-    val opusAllowed: Boolean get() = audioCompression != AUDIO_NEVER
-
-    /** What this side allows, as WFSS preferences. */
-    fun prefs(): WfssPrefs {
-        val pct = scale.coerceIn(10, 100).toLong()
-        val rate = fps.coerceIn(1, 240).toLong()
-        return WfssPrefs(
-            profile = WfssProfile.named(profile),
-            scale = if (autoScale) WfssDim.free(minScale.toLong().coerceIn(10, pct), pct) else WfssDim.pinned(pct),
-            fps = if (autoFps) WfssDim.free(minFps.toLong().coerceIn(1, rate), rate) else WfssDim.pinned(rate),
-            bitrate = if (autoBitrate) {
-                WfssDim(true, bitrate.coerceAtLeast(100_000L), minBitrate.coerceAtLeast(100_000L), maxBitrate.coerceAtLeast(0L))
-            } else {
-                WfssDim.pinned(bitrate.coerceAtLeast(100_000L))
-            },
-            audio = when (audioCompression) {
-                AUDIO_NEVER -> WfssAudioPref(WfssAudioPref.PCM, 0)
-                AUDIO_ALWAYS -> WfssAudioPref(WfssAudioPref.OPUS, audioOpusBitrate)
-                else -> WfssAudioPref(WfssAudioPref.AUTO, audioOpusBitrate)
-            }
-        )
+/** A name typed by the person: printable characters only, at most 32 bytes of UTF-8. */
+fun cleanName(text: String): String {
+    val kept = text.filter { !Character.isISOControl(it) && Character.getType(it) != Character.FORMAT.toInt() }.trim()
+    val out = StringBuilder()
+    var used = 0
+    for (cp in kept.codePoints()) {
+        val n = String(Character.toChars(cp)).toByteArray(Charsets.UTF_8).size
+        if (used + n > 32) break
+        out.appendCodePoint(cp)
+        used += n
     }
+    return out.toString()
 }
 
 fun parse(args: Array<String>, base: Options = Options()): Options {
@@ -163,29 +131,9 @@ fun parse(args: Array<String>, base: Options = Options()): Options {
 
     while (i < args.size) {
         when (val a = args[i]) {
-            "--port" -> o = o.copy(port = number(a).coerceIn(1024, 65535))
-            "--name" -> o = o.copy(name = WssText.clean(next(a)))
-            "--profile" -> {
-                val wanted = next(a)
-                val found = WfssProfile.entries.firstOrNull { it.key == wanted.lowercase().filter { c -> c.isLetter() } }
-                    ?: error("unknown --profile: $wanted (reading | framerate | smooth)")
-                o = o.copy(profile = found.key)
-            }
-            "--fps" -> o = o.copy(fps = number(a).coerceIn(1, 240), autoFps = false)
-            "--max-fps" -> o = o.copy(fps = number(a).coerceIn(1, 240), autoFps = true)
-            "--min-fps" -> o = o.copy(minFps = number(a).coerceIn(1, 240))
-            "--bitrate" -> o = o.copy(bitrate = mbps(a), autoBitrate = false)
-            "--max-bitrate" -> o = o.copy(maxBitrate = mbps(a), autoBitrate = true)
-            "--min-bitrate" -> o = o.copy(minBitrate = mbps(a))
-            "--scale" -> {
-                val v = next(a).toDoubleOrNull() ?: error("--scale needs a number")
-                val pct = (if (v <= 1.0) v * 100 else v).toInt().coerceIn(10, 100)
-                o = o.copy(scale = pct, autoScale = false)
-            }
-            "--half" -> o = o.copy(scale = 50, autoScale = false)
-            "--auto" -> o = o.copy(autoFps = true, autoScale = true, autoBitrate = true)
-            "--hevc" -> o = o.copy(hevc = true)
-            "--h264" -> o = o.copy(hevc = false)
+            "--name" -> o = o.copy(name = cleanName(next(a)))
+            "--fps", "--max-fps" -> o = o.copy(fps = number(a).coerceIn(1, 144))
+            "--bitrate", "--max-bitrate" -> o = o.copy(bitrate = mbps(a).coerceAtLeast(100_000L))
             "--ddagrab" -> o = o.copy(dda = true)
             "--gdigrab" -> o = o.copy(dda = false)
             "--display" -> o = o.copy(display = number(a).coerceAtLeast(0))
@@ -204,40 +152,19 @@ fun parse(args: Array<String>, base: Options = Options()): Options {
             "--debug" -> o = o.copy(debugLog = true)
             "--video" -> o = o.copy(video = true)
             "--no-video" -> o = o.copy(video = false)
-            "--gpu" -> o = o.copy(gpu = true, dda = true)
+            "--gpu", "--gpu-native" -> o = o.copy(gpu = true, dda = true)
             "--no-gpu" -> o = o.copy(gpu = false)
             "--oversample" -> o = o.copy(oversample = number(a).coerceIn(1, 4))
-            "--gpu-native" -> o = o.copy(gpu = true, dda = true)
-            // The route through an external ffmpeg program is gone: everything runs inside this process.
-            "--gpu-ffmpeg" -> {
-                System.err.println("$a is no longer available: --gpu keeps the frames on the card inside this program")
-                o = o.copy(gpu = true, dda = true)
-            }
-            "--ffmpeg" -> {
-                next(a)
-                System.err.println("$a is ignored: this program never starts another one")
-            }
             "--listen-on" -> {
                 val name = next(a)
-                if (name.length > 64 || !name.all { it.isLetterOrDigit() || it in "-_.:{}" }) error("--listen-on: \"$name\" is not an interface name")
+                if (name.length > 15 || !name.all { it.isLetterOrDigit() || it in "-_.{}" }) error("--listen-on: \"$name\" is not an interface name")
                 o = o.copy(listenOn = name)
             }
-            "--usb" -> o = o.copy(linkMode = LINK_USB)
-            "--no-usb" -> o = o.copy(linkMode = LINK_WIFI)
-            "--link" -> {
-                val mode = next(a).lowercase()
-                if (mode !in listOf(LINK_AUTO, LINK_USB, LINK_WIFI)) error("unknown --link: $mode (auto | usb | wifi)")
-                o = o.copy(linkMode = mode)
-            }
-            "--mdns" -> o = o.copy(mdns = true)
-            "--no-mdns" -> o = o.copy(mdns = false)
-            "--audio-port" -> o = o.copy(audioPort = number(a).coerceIn(0, 65535))
-            "--audio" -> o = o.copy(audioPort = 9090)
-            "--no-audio" -> o = o.copy(audioPort = 0)
-            "--audio-rate" -> o = o.copy(audioRate = number(a).coerceIn(8000, 192000))
-            "--audio-channels" -> o = o.copy(audioChannels = number(a).coerceIn(1, 2))
-            "--audio-external" -> o = o.copy(audioInternal = false)
-            "--audio-internal" -> o = o.copy(audioInternal = true)
+            "--max-viewers" -> o = o.copy(maxViewers = number(a).coerceIn(1, 16))
+            "--multicast" -> o = o.copy(multicast = true)
+            "--no-dscp" -> o = o.copy(dscp = false)
+            "--audio" -> o = o.copy(audioInternal = true)
+            "--no-audio" -> o = o.copy(audioInternal = false)
             "--audio-mute-local" -> o = o.copy(audioMuteLocal = true)
             "--audio-native" -> o = o.copy(audioCapture = CAPTURE_NATIVE)
             "--audio-cable" -> o = o.copy(audioCapture = CAPTURE_CABLE)
@@ -246,24 +173,20 @@ fun parse(args: Array<String>, base: Options = Options()): Options {
                 if (!VirtualCable.plausible(name)) error("not a name of a sound device: $name")
                 o = o.copy(audioCapture = CAPTURE_CABLE, audioCable = name)
             }
-            "--audio-never-compressed" -> o = o.copy(audioCompression = AUDIO_NEVER)
-            "--audio-opus" -> o = o.copy(audioCompression = AUDIO_ALWAYS, audioOpusBitrate = (next(a).toIntOrNull() ?: 0) * 1000L)
-            "--audio-open" -> o = o.copy(audioOpen = true)
             "--input" -> o = o.copy(input = true)
             "--no-input" -> o = o.copy(input = false)
-            "--watch" -> {
-                val mode = next(a).lowercase()
-                if (mode !in listOf(WATCH_PAIRED, WATCH_ASK, WATCH_OPEN)) error("unknown --watch: $mode (paired | ask | open)")
-                o = o.copy(watch = mode)
-            }
             "--no-receive-audio" -> o = o.copy(rxAudio = false)
             "--control" -> o = o.copy(rxControl = true)
-            // Flags of the old stream format: nothing to set any more.
-            "--tune", "--send-buffer", "--gop" -> {
+            "--sound-delay" -> o = o.copy(rxSoundDelay = number(a).coerceIn(SOUND_DELAY_MIN, SOUND_DELAY_MAX))
+            // Flags of the protocol before WFSS on WFAS v3: nothing to set any more.
+            "--port", "--profile", "--min-fps", "--min-bitrate", "--scale", "--link", "--audio-port", "--audio-rate",
+            "--audio-channels", "--audio-opus", "--watch", "--tune", "--send-buffer", "--gop", "--ffmpeg" -> {
                 next(a)
-                System.err.println("$a belongs to the old stream format and is ignored: the picture now adapts by itself")
+                System.err.println("$a belongs to the previous protocol and is ignored")
             }
-            "--intra-refresh", "--no-intra-refresh", "--pipeline", "--no-pipeline", "--x11", "--wayland" ->
+            "--half", "--auto", "--hevc", "--h264", "--usb", "--no-usb", "--mdns", "--no-mdns", "--audio-external",
+            "--audio-internal", "--audio-never-compressed", "--audio-open", "--intra-refresh", "--no-intra-refresh",
+            "--pipeline", "--no-pipeline", "--x11", "--wayland", "--gpu-ffmpeg" ->
                 System.err.println("$a is ignored in this version")
             "--help", "-h" -> {
                 usage()
@@ -279,30 +202,18 @@ fun parse(args: Array<String>, base: Options = Options()): Options {
 fun usage() {
     println(
         """
-        wifi screen streaming - desktop (WFSS v1)
+        wifi screen streaming - desktop (WFSS and WFSS-control on WFAS v3)
 
           (no flags)            opens the window
           --gui                 opens the window
-          --cli                 transmitter in the terminal
-          --receive <addr>      receive the screen of <addr>[:port] in a window
-          --pair                with --receive: pair first, asking for the PIN (not echoed)
-                                with --cli: open a pairing window and print the PIN
-          --unverified          with --receive: watch a transmitter that is not paired, without verification
-          --pin <pin>           like --pair, but the PIN is visible to other users (ps) and in the shell history
+          --cli                 share this screen from the terminal
+          --pair-code           with --cli: open a pairing window and print the code
+          --pair-pin            with --cli: open a pairing window and print the PIN
 
-        picture (each dimension is Auto unless fixed)
-          --profile <p>         reading | framerate | smooth          (default smooth)
-          --fps <n>             fixed frame rate
-          --max-fps <n>         Auto up to n                          (default 60)
-          --min-fps <n>         Auto down to n                        (default 5)
-          --scale <f>           fixed scale, 0.5 or 50 for half
-          --half                fixed scale 50%
-          --bitrate <mbps>      fixed bitrate
-          --max-bitrate <mbps>  Auto up to this                       (default: what the picture needs)
-          --min-bitrate <mbps>  Auto down to this                     (default 0.3)
-          --auto                every dimension back to Auto
-          --hevc / --h264       preferred codec                       (default H.264)
-          --no-video            no picture: the PC only takes commands
+        picture (the values are chosen for every viewer within these maxima)
+          --fps <n>             highest frame rate                    (default 60)
+          --bitrate <mbps>      highest bitrate                       (default 20)
+          --no-video            no picture
 
         capture and encoder
           --ddagrab / --gdigrab Windows capture method
@@ -317,49 +228,33 @@ fun usage() {
                                 nothing is written to a file
 
           On Linux the screen is captured only through the desktop portal of a
-          Wayland session (PipeWire). X11 is refused: this program does not run
-          on an X11 session, not even through XWayland.
+          Wayland session (PipeWire). X11 is refused.
 
         network (local network only, names are never resolved)
-          --port <n>            control port                          (default 5000)
-          --name <text>         the name other devices see            (default: "Windows PC", "Mac" or "Linux PC")
-          --link <m>            auto | usb | wifi                     (default auto)
-          --usb / --no-usb      shorthand for --link usb / wifi
+          --name <text>         the name declared when pairing        (default: "Windows PC", "Mac" or "Linux PC")
           --listen-on <iface>   only this network interface (by default: Wi-Fi, Ethernet and USB,
                                 never VPNs, container or VM bridges, overlay networks or loopback)
-          --no-mdns             do not announce this PC on the local network
+          --max-viewers <n>     1 to 16                               (default 4)
+          --multicast           one multicast stream for the viewers that can join
+          --no-dscp             no DSCP marks on the packets
 
-        who may connect
-          --watch <m>           paired | ask | open                   (default ask)
-                                paired  only paired devices
-                                ask     unpaired devices may watch after a yes here
-                                open    anyone on the local network may watch
-          --input               paired devices may use mouse and keyboard
-          --no-input            nobody may                            (default)
+        who may do what (per paired device: Devices page)
+          --input               control may be asked on this desktop (not proved, section 38)
+          --no-input            never                                 (default)
 
-        sound (WFAS v2, unchanged on the wire, not encrypted)
-          --audio               serve the sound on port 9090
-          --audio-port <n>      serve the sound on port n
-          --no-audio            no sound                              (default)
-          --audio-rate <n>      sample rate                           (default 48000)
-          --audio-channels <n>  1 or 2                                (default 2)
+        sound (Opus inside WFSS, encrypted like the picture)
+          --audio / --no-audio  share the sound of this PC            (default on)
           --audio-mute-local    mute this PC while the sound is sent
-          --audio-never-compressed   always PCM
-          --audio-opus <kbps>   always Opus towards WiFi Screen Streaming receivers
-          --audio-open          also serve WiFi Audio Streaming clients, not only
-                                the receiver of the session
-          --audio-external      do not serve the sound, only announce the port
           --audio-cable         legacy: read one output device, a virtual cable, instead of
-                                what this PC plays (Windows: "CABLE Input (VB-Audio Virtual
-                                Cable)", macOS: "BlackHole 2ch", Linux: the sink VirtualCable);
-                                only that device is read, and it is never muted
-          --audio-cable-name <device>   the same, with another output device (as listed in the
-                                settings: a sink name on Linux, the device name elsewhere)
+                                what this PC plays
+          --audio-cable-name <device>   the same, with another output device
           --audio-native        what this PC plays, with the native engine (default)
 
         receiving
           --no-receive-audio    do not play the sound
-          --control             send mouse and keyboard (needs pairing)
+          --sound-delay <ms>    sound kept ready before the speakers, 20 to 500
+                                (default 80; less: less delay, more gaps on a busy network)
+          --control             ask for control when watching (needs that side to allow it)
         """.trimIndent()
     )
 }
@@ -449,7 +344,7 @@ fun describeLocal(address: String?): LocalAddress? =
  * local network. The settings say how to choose one.
  */
 fun deviceName(o: Options): String {
-    WssText.clean(o.name).takeIf { it.isNotBlank() }?.let { return it }
+    cleanName(o.name).takeIf { it.isNotBlank() }?.let { return it }
     return neutralName()
 }
 
@@ -466,16 +361,11 @@ fun neutralName(): String {
 
 object Config {
 
-    fun identityFile(): File = File(file().parentFile, "identity.key")
+    /** Files of the protocol before WFSS on WFAS v3, deleted at start (AppState.sweepOldFiles). */
+    fun oldFiles(): List<File> = listOf("identity.key", "devices.tsv", "transmitters.tsv").map { File(file().parentFile, it) }
 
-    /** Receivers that paired with this PC and may open a verified session with it. */
-    fun devicesFile(): File = File(file().parentFile, "devices.tsv")
-
-    /** Transmitters this PC paired with, to recognise them when it receives. */
-    fun transmittersFile(): File = File(file().parentFile, "transmitters.tsv")
-
-    /** Everything this program may ever write. Shown to the user as it is. */
-    fun storedFiles(): List<File> = listOf(file(), identityFile(), devicesFile(), transmittersFile())
+    /** Everything this program may write here. The archive is in DesktopArchive.dir(). */
+    fun storedFiles(): List<File> = listOf(file())
 
     fun file(): File {
         val os = System.getProperty("os.name", "").lowercase()
@@ -532,24 +422,11 @@ object Config {
         fun choice(key: String, fallback: String, allowed: List<String>) = text(key, fallback).takeIf { it in allowed } ?: fallback
 
         val d = Options()
-        // Settings written by the previous version: bitrate in bps as Int, scale as a factor.
-        val oldScale = p.getProperty("scale")?.toDoubleOrNull()?.takeIf { it <= 1.0 }?.let { (it * 100).toInt() }
         return Options(
-            port = int("port", d.port).coerceIn(1024, 65535),
-            name = WssText.clean(text("name", d.name)),
+            name = cleanName(text("name", d.name)),
             video = bool("video", d.video),
-            fps = int("fps", d.fps).coerceIn(1, 240),
-            autoFps = bool("autoFps", d.autoFps),
-            minFps = int("minFps", d.minFps).coerceIn(1, 240),
-            scale = (oldScale ?: int("scale", d.scale)).coerceIn(10, 100),
-            autoScale = bool("autoScale", d.autoScale),
-            minScale = int("minScale", d.minScale).coerceIn(10, 100),
+            fps = int("fps", d.fps).coerceIn(1, 144),
             bitrate = lng("bitrate", d.bitrate).coerceIn(100_000L, 500_000_000L),
-            autoBitrate = bool("autoBitrate", d.autoBitrate),
-            minBitrate = lng("minBitrate", d.minBitrate).coerceIn(100_000L, 500_000_000L),
-            maxBitrate = lng("maxBitrate", d.maxBitrate).coerceIn(0L, 500_000_000L),
-            profile = choice("profile", d.profile, WfssProfile.entries.map { it.key }),
-            hevc = bool("hevc", d.hevc),
             dda = bool("dda", d.dda),
             display = int("display", d.display).coerceAtLeast(0),
             encoder = p.getProperty("encoder")?.takeIf { it.isNotBlank() && Encoders.plausible(it) },
@@ -559,24 +436,19 @@ object Config {
             quality = int("quality", d.quality).coerceIn(0, 51),
             stats = bool("stats", d.stats),
             debugLog = bool("debugLog", d.debugLog),
-            linkMode = choice("linkMode", d.linkMode, listOf(LINK_AUTO, LINK_USB, LINK_WIFI)),
-            listenOn = text("listenOn", d.listenOn).take(64).filter { it.isLetterOrDigit() || it in "-_.:{}" },
-            mdns = bool("mdns", d.mdns),
-            audioPort = int("audioPort", d.audioPort).coerceIn(0, 65535),
-            audioRate = int("audioRate", d.audioRate).coerceIn(8000, 192000),
-            audioChannels = int("audioChannels", d.audioChannels).coerceIn(1, 2),
+            listenOn = text("listenOn", d.listenOn).take(15).filter { it.isLetterOrDigit() || it in "-_.{}" },
             audioInternal = bool("audioInternal", d.audioInternal),
             audioMuteLocal = bool("audioMuteLocal", d.audioMuteLocal),
             audioCapture = choice("audioCapture", d.audioCapture, listOf(CAPTURE_NATIVE, CAPTURE_CABLE)),
             audioCable = text("audioCable", d.audioCable).trim().takeIf { VirtualCable.plausible(it) } ?: d.audioCable,
-            audioCompression = choice("audioCompression", d.audioCompression, listOf(AUDIO_AUTO, AUDIO_NEVER, AUDIO_ALWAYS)),
-            audioOpusBitrate = lng("audioOpusBitrate", d.audioOpusBitrate).coerceIn(0L, 128_000L),
-            audioOpen = bool("audioOpen", d.audioOpen),
             input = bool("input", d.input),
-            watch = choice("watch", d.watch, listOf(WATCH_PAIRED, WATCH_ASK, WATCH_OPEN)),
+            maxViewers = int("maxViewers", d.maxViewers).coerceIn(1, 16),
+            multicast = bool("multicast", d.multicast),
+            dscp = bool("dscp", d.dscp),
+            superBlocked = bool("superBlocked", d.superBlocked),
             rxAudio = bool("rxAudio", d.rxAudio),
             rxControl = bool("rxControl", d.rxControl),
-            rxProfile = p.getProperty("rxProfile")?.takeIf { it in WfssProfile.entries.map { e -> e.key } } ?: "",
+            rxSoundDelay = int("rxSoundDelay", d.rxSoundDelay).coerceIn(SOUND_DELAY_MIN, SOUND_DELAY_MAX),
             theme = choice("theme", d.theme, listOf(THEME_LIGHT, THEME_DARK, THEME_SYSTEM)),
             accent = lng("accent", d.accent),
             closeToTray = bool("closeToTray", d.closeToTray),
@@ -587,21 +459,16 @@ object Config {
 
     fun save(o: Options) {
         val values = linkedMapOf(
-            "port" to o.port, "name" to o.name, "video" to o.video,
-            "fps" to o.fps, "autoFps" to o.autoFps, "minFps" to o.minFps,
-            "scale" to o.scale, "autoScale" to o.autoScale, "minScale" to o.minScale,
-            "bitrate" to o.bitrate, "autoBitrate" to o.autoBitrate, "minBitrate" to o.minBitrate, "maxBitrate" to o.maxBitrate,
-            "profile" to o.profile, "hevc" to o.hevc,
+            "name" to o.name, "video" to o.video, "fps" to o.fps, "bitrate" to o.bitrate,
             "dda" to o.dda, "display" to o.display, "encoder" to (o.encoder ?: ""),
             "gpu" to o.gpu, "oversample" to o.oversample,
             "speed" to o.speed, "quality" to o.quality, "stats" to o.stats, "debugLog" to o.debugLog,
-            "linkMode" to o.linkMode, "listenOn" to o.listenOn, "mdns" to o.mdns,
-            "audioPort" to o.audioPort, "audioRate" to o.audioRate, "audioChannels" to o.audioChannels,
+            "listenOn" to o.listenOn,
             "audioInternal" to o.audioInternal, "audioMuteLocal" to o.audioMuteLocal,
             "audioCapture" to o.audioCapture, "audioCable" to o.audioCable,
-            "audioCompression" to o.audioCompression, "audioOpusBitrate" to o.audioOpusBitrate, "audioOpen" to o.audioOpen,
-            "input" to o.input, "watch" to o.watch,
-            "rxAudio" to o.rxAudio, "rxControl" to o.rxControl, "rxProfile" to o.rxProfile,
+            "input" to o.input, "maxViewers" to o.maxViewers, "multicast" to o.multicast, "dscp" to o.dscp,
+            "superBlocked" to o.superBlocked,
+            "rxAudio" to o.rxAudio, "rxControl" to o.rxControl, "rxSoundDelay" to o.rxSoundDelay,
             "theme" to o.theme, "accent" to o.accent, "closeToTray" to o.closeToTray, "startMinimized" to o.startMinimized, "titleBar" to o.titleBar
         )
         // Properties.store() stamps the file with the current date: the
@@ -630,9 +497,9 @@ object Config {
     }
 
     /**
-     * Removes everything this program stored: settings, identity, paired
-     * devices. Each file is overwritten before it is removed; on a disk that
-     * keeps old blocks around (most SSDs) that is the best a program can do.
+     * Removes the settings file (the archive is erased by AppState). Each
+     * file is overwritten before it is removed; on a disk that keeps old
+     * blocks around (most SSDs) that is the best a program can do.
      */
     fun eraseAll(): Boolean {
         var clean = true
@@ -647,13 +514,39 @@ object Config {
             }
             if (!f.delete()) clean = false
         }
-        // The wrapping key the system keystore holds for this program goes too.
-        runCatching { DesktopVault.current?.forget() }
         val folder = file().parentFile
         if (folder != null) {
             PrivateFile.sweep(folder)
             runCatching { folder.takeIf { it.isDirectory && it.list()?.isEmpty() == true }?.delete() }
         }
         return clean
+    }
+}
+
+/** Owner-only files, written whole through a temporary file and a rename. */
+object PrivateFile {
+
+    fun write(target: File, bytes: ByteArray) {
+        val dir = target.parentFile ?: throw IllegalStateException("no folder")
+        if (!dir.isDirectory && !dir.mkdirs()) throw IllegalStateException("cannot create ${dir.path}")
+        val tmp = File(dir, target.name + ".tmp")
+        tmp.delete()
+        val path = tmp.toPath()
+        runCatching {
+            java.nio.file.Files.createFile(
+                path,
+                java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"))
+            )
+        }.onFailure { tmp.createNewFile() }
+        java.io.FileOutputStream(tmp).use {
+            it.write(bytes)
+            it.fd.sync()
+        }
+        java.nio.file.Files.move(path, target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+    }
+
+    /** Removes temporary files left by a write that did not end. */
+    fun sweep(folder: File) {
+        folder.listFiles()?.filter { it.name.endsWith(".tmp") }?.forEach { runCatching { it.delete() } }
     }
 }

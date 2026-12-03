@@ -63,6 +63,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.material3.OutlinedTextField
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -158,7 +163,7 @@ private fun Rail(state: AppState, place: Place, onQuit: () -> Unit) {
         ThemedLogo(Modifier.size(44.dp), contentDescription = "WiFi Screen Streaming")
         Spacer(Modifier.height(20.dp))
         RailItem(Icons.Rounded.Cast, "Share", place == Place.SHARE, live = state.running) { state.go(Place.SHARE) }
-        RailItem(Icons.Rounded.Visibility, "Watch", place == Place.WATCH, live = state.receiving) { state.go(Place.WATCH) }
+        RailItem(Icons.Rounded.Visibility, "Watch", place == Place.WATCH, live = state.watching != null) { state.go(Place.WATCH) }
         RailItem(Icons.Rounded.Devices, "Devices", place == Place.DEVICES) { state.go(Place.DEVICES) }
         Spacer(Modifier.weight(1f))
         RailItem(Icons.Rounded.Settings, "Settings", place == Place.SETTINGS) { state.go(Place.SETTINGS) }
@@ -230,7 +235,7 @@ fun EventList(state: AppState) {
 private fun Questions(state: AppState) {
     state.controlWarning?.let { proceed ->
         Question(
-            title = "Remote control is experimental",
+            title = "Remote control",
             lines = CONTROL_WARNING,
             no = "Cancel",
             yes = "Continue",
@@ -242,56 +247,159 @@ private fun Questions(state: AppState) {
         )
         return
     }
-    val approval = state.approval
-    val watch = state.watchRequest
-    val sas = state.confirmSas
-    val pin = state.pairingPin
-    when {
-        approval != null -> Question(
-            title = "Pair with this device?",
-            lines = listOf(
-                "Device: ${approval.name}",
-                "Fingerprint: ${approval.fingerprint}",
-                "Code: ${approval.sas.chunked(3).joinToString(" ")}",
-                "",
-                "The same code must be on the other device. If it is not, someone is in the middle: say No.",
-                "A yes lets it watch this screen at any time" + if (state.options.input) ", and use mouse and keyboard." else "."
-            ),
-            no = "No",
-            yes = "Pair",
-            onNo = { state.answerApproval(approval, false) },
-            onYes = { state.answerApproval(approval, true) }
+    val asked = state.question
+    if (asked != null) {
+        val q = asked.q
+        val audio = if (q.audio) " and hear the audio of this computer" else ""
+        when (q.kind) {
+            Wfss.Q_SCREEN -> Question(
+                title = "Watch this screen?",
+                lines = listOf("${q.name} (code of the pair ${q.code}) wants to watch this screen$audio."),
+                no = "No",
+                yes = "Yes",
+                onNo = { state.answer(asked, false) },
+                onYes = { state.answer(asked, true) },
+                asked = asked
+            )
+            Wfss.Q_GUEST -> Question(
+                title = "A guest asks to watch",
+                lines = listOf(
+                    "${q.name.ifEmpty { "(no name)" }}, declared, not verified, from ${q.address} will be able to watch this screen" +
+                        (if (q.audio) " and hear the audio of this computer" else "") + " for one session."
+                ),
+                no = "No",
+                yes = "Yes",
+                onNo = { state.answer(asked, false) },
+                onYes = { state.answer(asked, true) },
+                asked = asked
+            )
+            Wfss.Q_PAIRING -> Question(
+                title = "Pair with this device?",
+                lines = listOfNotNull(
+                    "${q.name.ifEmpty { "(no name)" }}, declared, not verified, from ${q.address}.",
+                    q.code.takeIf { it.isNotEmpty() }?.let { "Code: ${it.chunked(3).joinToString(" ")}. The other device must show exactly the same digits: if not, say No." },
+                    "",
+                    "A paired device may then ask to watch this screen; you decide for each one what it may do (Devices)."
+                ),
+                no = "No",
+                yes = "Pair",
+                onNo = { state.answer(asked, false) },
+                onYes = { state.answer(asked, true) },
+                asked = asked
+            )
+            Wfss.Q_CONTROL -> ControlQuestion(state, asked)
+        }
+        return
+    }
+    state.forgetAsked?.let { pair ->
+        val name = state.pairs.firstOrNull { it.id == pair }?.name ?: "A device"
+        Question(
+            title = "Removed on the other device",
+            lines = listOf("$name removed its pair with this PC. Remove it here too?"),
+            no = "Keep it",
+            yes = "Remove",
+            onNo = { state.answerForget(pair, false) },
+            onYes = { state.answerForget(pair, true) }
         )
-
-        watch != null -> Question(
-            title = "Let a device watch this screen?",
-            lines = listOf(
-                "${watch.name} at ${watch.address} never paired with this PC.",
-                "Code: ${watch.sas.chunked(3).joinToString(" ")}  (the same number must be on that device)",
-                "",
-                "A yes lets it see this screen for this session only. It cannot control anything."
-            ),
-            no = "No",
-            yes = "Let it watch",
-            onNo = { state.answerWatch(watch, false) },
-            onYes = { state.answerWatch(watch, true) }
+        return
+    }
+    state.clientPairing?.takeIf { it.stage == "compare" && it.pin }?.let { c ->
+        Question(
+            title = "Same six digits on the other device?",
+            lines = listOf("Code: " + "%06d".format(c.code ?: 0).chunked(3).joinToString(" "), "", "Say yes only if the other device shows exactly these digits."),
+            no = "They are different",
+            yes = "They are the same",
+            onNo = { state.confirmPairCode(false) },
+            onYes = { state.confirmPairCode(true) }
         )
+        return
+    }
+    state.window?.let { WindowPanel(state, it) }
+}
 
-        sas != null -> Question(
-            title = "Same number on the transmitter?",
-            lines = listOf(
-                "Pairing with ${state.confirmSasWith}.",
-                "Code: ${sas.chunked(3).joinToString(" ")}",
-                "",
-                "Say yes only if the transmitter shows exactly this number."
-            ),
-            no = "It is different",
-            yes = "It is the same",
-            onNo = { state.answerSas(sas, false) },
-            onYes = { state.answerSas(sas, true) }
-        )
+/** Section 40.3: the control question, with the field of the code. Enter does not answer. */
+@Composable
+private fun ControlQuestion(state: AppState, asked: Asked) {
+    val q = asked.q
+    var digits by remember(asked) { mutableStateOf("") }
+    var ready by remember(asked) { mutableStateOf(false) }
+    var left by remember(asked) { mutableStateOf(30) }
+    LaunchedEffect(asked) {
+        delay(1_000)
+        ready = true
+        // Section 40.1: no answer in 30 s is a no. The host times it; this only shows it.
+        left = 29
+        while (left > 0) {
+            delay(1_000)
+            left--
+        }
+    }
+    Scrim {
+        Dialog {
+            Column(Modifier.padding(28.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("${q.name} asks for control", style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    "For the duration of the control, ${q.name} can do everything you can do on this computer, and what it does " +
+                        "can remain even after you have stopped it (files, keys, settings). To stop it, lock the screen or press Stop and revoke.",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                if (q.watchingPeer) {
+                    Warning("You are watching the screen of ${q.name}: the code appears there too; type it only if you asked for control yourself, or someone you know did.")
+                }
+                Text("Type the code only if you asked for this control yourself, or someone you know did.", style = MaterialTheme.typography.bodyMedium)
+                OutlinedTextField(
+                    value = digits,
+                    onValueChange = { digits = it.filter { c -> c.isDigit() }.take(3) },
+                    label = { Text("Code shown on ${q.name}") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    textStyle = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Monospace),
+                    modifier = Modifier.width(220.dp)
+                )
+                Hint("$left s left: without an answer the request counts as a no, and ${q.name} cannot ask again for 60 s.")
+                Spacer(Modifier.height(8.dp))
+                ButtonGroup(Modifier.fillMaxWidth().wrapContentWidth(Alignment.End)) {
+                    Button(onClick = { state.controlNo(asked) }, shape = groupShape(0, 2)) { Text("No") }
+                    FilledTonalButton(
+                        onClick = { if (state.controlYes(asked, digits)) digits = "" },
+                        enabled = ready && digits.length == 3,
+                        shape = groupShape(1, 2)
+                    ) { Text("Yes") }
+                }
+            }
+        }
+    }
+}
 
-        pin != null -> PinPanel(state, pin)
+/** The pairing window of this PC: the code or the PIN, and how long it stays open. */
+@Composable
+private fun WindowPanel(state: AppState, w: PairWindow) {
+    var left by remember(w) { mutableStateOf(w.secondsLeft) }
+    LaunchedEffect(w) {
+        while (left > 0) {
+            delay(1_000)
+            left = w.secondsLeft
+        }
+    }
+    Scrim {
+        Dialog {
+            Column(Modifier.padding(28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Pairing", style = MaterialTheme.typography.headlineSmall)
+                if (w.pin) {
+                    Text("On the other device: Watch > With a PIN (on a phone: Receive > With a PIN). Pick this PC and type:", style = MaterialTheme.typography.bodyLarge)
+                    PinDigits(w.text)
+                    Hint("Then both screens show six digits: they must be the same.")
+                } else {
+                    Text("On the other device: Watch > Type its code (on a phone: Receive > With a code), and type:", style = MaterialTheme.typography.bodyLarge)
+                    Text(w.text, style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Monospace)
+                    Hint("Only a device that holds this code can find this window; a photo of it is not enough to sit in the middle.")
+                }
+                Hint("Open for $left s more, for one pairing. While it is open no viewer gets a new picture.")
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    OutlinedButton(onClick = { state.closePairing() }) { Text("Close pairing") }
+                }
+            }
+        }
     }
 }
 
@@ -315,15 +423,23 @@ private fun Dialog(content: @Composable () -> Unit) {
 
 /** What is said every time remote control is turned on, here and in the Android app. */
 private val CONTROL_WARNING = listOf(
-    "Mouse and keyboard over the network are an experimental feature. They have not been through a security audit: they are here for convenience.",
+    "For the duration of a grant, the device that controls can do everything you can do on the controlled computer, and what it does can remain after it ends (files, keys, settings).",
     "",
-    "Do not use them on a public network, or on a local network you do not trust completely.",
+    "Every grant needs a yes on the controlled device, with a code shown on the device that asks, and ends after 30 minutes at most. Locking the screen or Stop and revoke ends it at once.",
     "",
-    "To send commands to another device, KDE Connect is the better choice (Linux, Windows, macOS, Android)."
+    "WFSS-control is experimental: no desktop has been proved for it yet (section 38 of the specification)."
 )
 
 @Composable
-private fun Question(title: String, lines: List<String>, no: String, yes: String, onNo: () -> Unit, onYes: () -> Unit) {
+private fun Question(title: String, lines: List<String>, no: String, yes: String, onNo: () -> Unit, onYes: () -> Unit, asked: Asked? = null) {
+    // The buttons work only after 1 s (section 40.1).
+    var ready by remember(asked) { mutableStateOf(asked == null) }
+    if (asked != null) {
+        LaunchedEffect(asked) {
+            delay(1_000)
+            ready = true
+        }
+    }
     Scrim {
         Dialog {
             Column(Modifier.padding(28.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -335,31 +451,7 @@ private fun Question(title: String, lines: List<String>, no: String, yes: String
                 // No first and filled: the safe answer is the easy one.
                 ButtonGroup(Modifier.fillMaxWidth().wrapContentWidth(Alignment.End)) {
                     Button(onClick = onNo, shape = groupShape(0, 2)) { Text(no) }
-                    FilledTonalButton(onClick = onYes, shape = groupShape(1, 2)) { Text(yes) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PinPanel(state: AppState, pin: String) {
-    Scrim {
-        Dialog {
-            Column(Modifier.padding(28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Pairing", style = MaterialTheme.typography.headlineSmall)
-                val code = state.pairingSas
-                if (code == null) {
-                    Text("Type this PIN on the other device:", style = MaterialTheme.typography.bodyLarge)
-                    PinDigits(pin)
-                    Hint("Open for ${state.pairingSeconds} s more, ${state.pairingAttempts} attempts left. Nobody can watch without pairing while this is on screen.")
-                } else {
-                    Text("PIN accepted. Compare this code with the other device:", style = MaterialTheme.typography.bodyLarge)
-                    Text(code.chunked(3).joinToString(" "), style = MaterialTheme.typography.displaySmall, fontFamily = FontFamily.Monospace)
-                    Hint("The question to accept the device comes next.")
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    OutlinedButton(onClick = { state.closePairing() }) { Text("Close pairing") }
+                    FilledTonalButton(onClick = onYes, enabled = ready, shape = groupShape(1, 2)) { Text(yes) }
                 }
             }
         }

@@ -6,8 +6,9 @@ lives and for how long. It is kept up to date with the code: a change that
 moves a responsibility, adds an interface or touches what is stored must
 change this file in the same commit.
 
-The protocol itself is described in `WFSS_PROTOCOL.md`. WFAS v2 (the
-sound) is used exactly as it is and is never modified.
+The protocol is WFSS and WFSS-control on WFAS v3, from the bundle in
+`wfss/` (used unmodified): see `WFSS_PROTOCOL.md`, and `DEVIATIONS.md` for
+what this program does differently from the specification.
 
 ## 1. Principles, in order of priority
 
@@ -17,14 +18,15 @@ sound) is used exactly as it is and is never modified.
    The program keeps no log, on disk or anywhere else (nothing reaches
    stderr unless debugging was asked for, because a desktop session may
    keep the stderr of its programs). The only files it writes are the
-   settings, the key of this PC (sealed by the system's keystore where
-   there is one) and the two lists of paired devices (section 6). It
-   never connects to the Internet and never starts another program.
-2. **Security.** Nothing is let in by default that the person did not
-   choose; every question names who asks and what a yes allows; a check
-   that fails stops the connection and never downgrades it; the person
-   always sees who is watching or controlling; anything that comes from
-   the network is length-checked and bounded before it is used.
+   settings and the archive of WFSS (the pairs), sealed with a key kept by
+   the system's keystore (section 6). It never connects to the Internet
+   and never starts another program.
+2. **Security.** The protocol is decided in the native host only, never
+   in the interface. Nothing is let in by default that the person did not
+   choose; every question names who asks and what a yes allows, and takes
+   no yes in its first second; the person always sees who is watching or
+   controlling; anything that comes from the network is length-checked and
+   bounded before it is used.
 3. **Quality.** Low latency, a picture that adapts to the network, clean
    recovery from loss. When quality and privacy disagree, privacy wins and
    the code says why.
@@ -38,35 +40,35 @@ downwards in this list; a module never reaches one above it.
 ui/        windows and interface          -> app, platform (only VideoWindow -> core types)
 app/       sessions, settings, wiring     -> platform, core
 platform/  one OS facility per file       -> core
-core/      WFSS v1, WSS crypto, WFAS v2   -> nothing but the JDK and BouncyCastle
-check/     self-checks of core            -> core
+core/      the door to the native host    -> nothing but the JDK
+native/wfss-host (Rust)  the protocol     -> wfss/ (the bundle, unmodified)
 ```
 
 `core/` is shared with the Android app byte for byte (only the package
-line differs). It compiles on its own: the self-check build compiles
-`core/` and `check/` without any other file, which proves the rule above.
+line differs), and so is `native/wfss-host`.
+
+### wfss/ and native/wfss-host
+
+| Path | Responsibility |
+| ---- | -------------- |
+| `wfss/` | the published bundle: the specification, `wfss-core` (the sans-IO machines), `wfss-wire` (the formats), `wfas3-sys` (WFAS v3, with its C library). Never edited: `checkWfssBundle` checks every file against `wfss.sha256`. |
+| `native/wfss-host/src/host.rs` | the host thread: the loop, the library of WFAS v3 and its stores, the writer of the archive, the pairs, the commands |
+| `native/wfss-host/src/t.rs`, `r.rs` | the side of T (ingress, admission, sessions, media out, the grant of control) and of R (outbound, sessions, media in, control requests) |
+| `native/wfss-host/src/net.rs` | the sockets and their threads: they only move bytes |
+| `native/wfss-host/src/store.rs`, `sys.rs` | the directory of the archive (lock, temporary files, `O_NOFOLLOW`, remote filesystems), the clocks, the random source, socket options, no dumps |
+| `native/wfss-host/src/policy.rs` | the decisions the specification leaves to the application: capabilities of T, admission, the values of the encoder, audio parameters, the padding of Opus, the level of H.264 / H.265 |
+| `native/wfss-host/src/api.rs`, `jni.rs` | the binary commands and events, and the JNI surface (seven functions, no JNI library) |
+| `native/wfss-host/tests/netns.rs` | two hosts in two network namespaces: pairing with a PIN, consent, video, audio, the grant of control and one key |
 
 ### core/ (shared with Android)
 
 | File | Responsibility |
 | ---- | -------------- |
-| `WssCrypto.kt` | ChaCha20-Poly1305 channel, HKDF, random, text cleaning, `WssRefusal` (why a handshake was refused) |
-| `WssHandshake.kt` | X25519 + J-PAKE pairing, SAS, DeviceRequest; a failed check is a typed refusal, never a fallback |
-| `WssIdentity.kt` | the key of this device, `WssKeyVault` (sealing at rest), `PrivateFile` (owner-only atomic writes) |
-| `WssDevices.kt` | paired devices list, `PairingWindow` (PIN, lifetime, attempts) |
-| `WfssLan.kt` | what "local network" means (`Lan`), which interfaces count (`WfssLinks`, `Lan.PHYSICAL`), `LanListener` (never the wildcard address) |
-| `WfssOpen.kt` | preamble, paired opening, watch-only opening with commitment, `WfssDeadline`, `WfssOpenings` (places for openings) |
-| `WfssWire.kt` | constants, TLV control messages, REPORT |
-| `WfssMediaCrypto.kt` | media keys from the exporter, sealer and opener with anti-replay |
-| `WfssVideo.kt` | Annex-B scan, fragmentation, reassembly, NACK and RECOVER |
-| `WfssCongestion.kt` | RTT, bandwidth estimate |
-| `WfssAdapt.kt` | profiles, Auto/fixed dimensions, adaptation ladder, audio policy |
-| `WfssTransmitter.kt` | one session seen from the transmitter |
-| `WfssReceiver.kt` | one session seen from the receiver |
-| `WfasServer.kt`, `WfasClient.kt`, `WfasBeacon.kt` | WFAS v2, unchanged on the wire; the server answers only peers on the same link |
+| `WfssHost.kt` | `WfssNative` (the JNI functions), `WfssHost` (commands and the thread that reads events), `WfssEvent`, `Wfss` (constants and texts of the states) |
+| `WfssMedia.kt` | the seams of picture and sound: `WfssVideoSource`, `WfssFrameSink`, `WfssVideoSink`, `WfssAudioCapture`, `WfssOpusEncoder`, `WfssOpusDecoder`, `WfssSpeaker`, `PcmFramer` |
+| `WfssInput.kt` | input messages of the viewer, `HidKeys` (virtual keys to USB HID usages, HID usages to evdev, section 33.4) |
+| `WfssLan.kt` | what "local network" means (`Lan`), which interfaces count (`WfssLinks`, `Lan.PHYSICAL`) |
 | `WfssLog.kt` | the technical log (`WfssLog`, `WfssMeter`): off by default, console only, never a file |
-| `WfssAudioLink.kt` | lets a session steer the WFAS payload (PCM or Opus) |
-| `InputCodec.kt` | input messages of a verified session |
 
 ### platform/ (one OS facility per file)
 
@@ -76,20 +78,20 @@ line differs). It compiles on its own: the self-check build compiles
 | `LinuxDesktop.kt` | `ScreenCapture` (WaylandCapture) | the Wayland gate, the portal grant, PipeWire frames |
 | `DesktopVideo.kt` | `ScreenCapture` (GrabberCapture), `WfssVideoSource` (DesktopVideoSource) | capture of Windows/macOS, encoder, frame pacing |
 | `GpuNative.kt` | `WfssVideoSource` (GpuNativeSource) | Windows + NVIDIA: the picture stays on the card |
-| `DesktopAudio.kt` | `WfasAudioSource`, `WfasPayloadEncoder`, `WfasPayloadDecoder`, `WfasAudioSink` | loopback capture, Opus, speakers |
+| `DesktopAudio.kt` | `WfssAudioCapture`, `WfssOpusEncoder` (CBR), `WfssOpusDecoder`, `WfssSpeaker` | loopback capture, Opus, speakers |
 | `AudioEngine.kt` | - | JNI side of the native audio engine: start, read, stop; on Linux also a named source and creating a null sink |
-| `AudioCable.kt` | `WfasAudioSource` (CableAudioSource), `VirtualCable` | the legacy way of WiFi Audio Streaming: one output device chosen from a list (a virtual cable, usually) instead of the whole output; the native engine on Linux (a sink's monitor) and Windows (WASAPI loopback of that device), ffmpeg on macOS |
-| `InputInjector.kt` | `InputBackend` (RobotBackend, PortalBackend) | applies input, rate limits, releases stuck keys |
-| `KeyVault.kt` | `WssKeyVault` (DpapiVault, WrappedVault), `DesktopVault` | the key of this PC sealed by DPAPI, the Keychain or the Secret Service |
-| `Advertiser.kt` | - | mDNS announcement, minimal |
+| `AudioCable.kt` | `WfssAudioCapture` (CableAudioSource), `VirtualCable` | one output device chosen from a list (a virtual cable, usually) instead of the whole output; the native engine on Linux (a sink's monitor) and Windows (WASAPI loopback of that device), ffmpeg on macOS |
+| `InputInjector.kt` | `InputBackend` (RobotBackend, PortalBackend), `ScreenLock` | applies what the host decided (evdev codes, MOUSE_ABS, discrete scroll), releases stuck keys; reads the lock of the screen |
+| `KeyVault.kt` | `DesktopArchive`, `NativeVault` | the directory of the archive and K_arch: the Secret Service on Linux, the Keychain on macOS, DPAPI on Windows |
 
 Native code in `src/main/native`:
 
 | File | Library | Systems |
 | ---- | ------- | ------- |
 | `audio_engine.c`, `audio_engine_mac.m` | `audio_engine` | all: the loopback, and the opt-in mute through the system's audio API; Linux and Windows: the list of output devices and the loopback of a chosen one (virtual cable); Linux: module-null-sink through the PulseAudio client API |
-| `wfss_wayland.c` | `wfss_wayland` | Linux (required): portal, PipeWire, notifications, Secret Service (with libsecret) |
-| `wfss_input.c` | `wfss_input` | Windows, macOS: typing without the clipboard, DPAPI / Keychain |
+| `wfss_wayland.c` | `wfss_wayland` | Linux (required): portal (a RemoteDesktop session of its own for every grant, persist mode 0), PipeWire, notifications, the archive key in the Secret Service (libsecret, required), the `LockedHint` of logind |
+| `wfss_input.c` | `wfss_input` | Windows, macOS: typing without the clipboard, DPAPI / Keychain, the lock of the screen |
+| `native/wfss-host` (Rust) | `wfss_host` | all: the protocol; built by `buildWfssHost` with cargo, copied into the resources by `copyWfssHost` |
 
 Every library is built by the same `wfss_harden()` of `CMakeLists.txt`:
 stack protector, `_FORTIFY_SOURCE`, format checks, stack-clash and
@@ -101,11 +103,11 @@ No native code calls `system()`, `popen()` or a shell.
 
 | File | Responsibility |
 | ---- | -------------- |
-| `Main.kt` | the Linux gate, choice of window / terminal / receiver, terminal questions |
-| `Options.kt` | every setting, command line, `Config` (the only settings file), `DesktopLinks` (which interfaces to listen on), the neutral default name |
-| `ScreenServer.kt` | transmitter: listening, who gets in, one session at a time, wiring of platform sources |
-| `ScreenClient.kt` | receiver: `Finder` (mDNS, only while the page is open), connecting, the viewer |
-| `AppState.kt` | everything the window shows; answers bound to the question they were given for |
+| `Main.kt` | the Linux gate, choice of window / terminal, terminal questions and pairing (`--pair-code`, `--pair-pin`) |
+| `Options.kt` | every setting, command line, `Config` (the only settings file), `DesktopLinks` (which interfaces to listen on), the neutral default name, `cleanName` |
+| `ScreenServer.kt` | this PC as T: capture, encoder at the values of the host, sound, a window of the system and an injector for every grant of control, the lock watch |
+| `ScreenClient.kt` | this PC as R: the viewer window, decoders, speakers, the input while control is granted |
+| `AppState.kt` | starts the host on the archive; everything the window shows; answers bound to the question they were given for |
 | `AppDebug.kt` | debug switch of the native audio engine (terminal only) |
 
 ### ui/
@@ -115,9 +117,9 @@ No native code calls `system()`, `popen()` or a shell.
 | `MainWindow.kt` | Swing frame + Compose panel, tray where the system has one; never minimises itself |
 | `SessionBadge.kt` | who is watching or controlling, always visible, with Stop (section 7) |
 | `DesktopUI.kt` | the shell: navigation rail (Share, Watch, Devices, Settings, Quit), the event list, and the questions drawn inside the window (no popups) |
-| `SharePage.kt` | sharing this PC: status, Start/Stop, this PC, the viewer, the paired devices and the row that pairs one more; the selected one on the right |
-| `WatchPage.kt` | watching another device: transmitters found on the network or an address; Watch, pairing with the PIN, refusals |
-| `DevicesPage.kt` | the two lists of paired devices, rename and remove |
+| `SharePage.kt` | sharing this PC: status, Start/Stop, the viewers (Remove, Stop and revoke), the pairing window (Show a code, Show a PIN) |
+| `WatchPage.kt` | watching another device: the paired devices, pairing by code or by PIN (the devices near by that show one), guests, the comparison of the six digits |
+| `DevicesPage.kt` | the pairs: name, code of the pair, screen and control permissions (with the text of "always"), paused requests, rename and remove |
 | `SettingsPage.kt` | the settings by section, list on the left and rows on the right |
 | `Panes.kt` | building blocks (two panes, button groups, list rows, figure tiles, settings rows), Material 3 Expressive at desktop density |
 | `Blob.kt` | the expressive shapes: status shapes that morph and turn, device avatars |
@@ -133,94 +135,80 @@ implementation can be replaced without touching the other side.
 
 | Interface | Declared in | Called by | Implemented by |
 | --------- | ----------- | --------- | -------------- |
-| `WfssVideoSource` | core/WfssTransmitter | WfssTransmitter | DesktopVideoSource, GpuNativeSource |
-| `WfssFrameSink` | core/WfssTransmitter | video sources | WfssTransmitter |
-| `WfssAudioOutput` | core/WfssTransmitter | WfssTransmitter | WfasOutput, ExternalAudio |
-| `WfssVideoSink` | core/WfssReceiver | WfssReceiver | DesktopVideoSink |
-| `WfssAudioInput` | core/WfssReceiver | WfssReceiver | WfasInput |
-| `WfssLinks` | core/WfssLan | LanListener, WfasServer, `Lan.localAddresses` | `Lan.PHYSICAL`, `DesktopLinks.rule` |
-| `WssKeyVault` | core/WssIdentity | WssIdentity.loadOrCreate | DpapiVault, WrappedVault (Keychain, Secret Service) |
-| `WfasAudioSource` | core/WfasServer | WfasServer | EngineAudioSource, CableAudioSource |
-| `WfasPayloadEncoder` | core/WfasServer | WfasServer | FfOpusEncoder |
-| `WfasAudioSink` | core/WfasClient | WfasClient | JavaSoundSink |
-| `WfasPayloadDecoder` | core/WfasClient | WfasClient | FfOpusDecoder |
+| commands and events | native/wfss-host `api.rs`, core `WfssHost.kt` | AppState, ScreenServer, ScreenClient / the host | the native host / AppState |
+| `WfssVideoSource` | core/WfssMedia | ScreenServer | DesktopVideoSource, GpuNativeSource |
+| `WfssFrameSink` | core/WfssMedia | video sources | ScreenServer |
+| `WfssVideoSink` | core/WfssMedia | ScreenClient | DesktopVideoSink |
+| `WfssAudioCapture` | core/WfssMedia | ScreenServer (AudioPump) | EngineAudioSource, CableAudioSource |
+| `WfssOpusEncoder` / `WfssOpusDecoder` | core/WfssMedia | AudioPump / ScreenClient | FfOpusEncoder / FfOpusDecoder |
+| `WfssSpeaker` | core/WfssMedia | ScreenClient | JavaSoundSink |
+| `WfssLinks` | core/WfssLan | `Lan.localAddresses` | `Lan.PHYSICAL`, `DesktopLinks.rule` |
 | `ScreenCapture` | platform/DesktopVideo | DesktopVideoSource | GrabberCapture, WaylandCapture |
 | `InputBackend` | platform/InputInjector | InputInjector | RobotBackend, PortalBackend |
-| `WfssTransmitter.Listener` | core | WfssTransmitter | ScreenServer |
-| `WfssReceiver.Listener` | core | WfssReceiver | ScreenClient |
-| `ScreenClient.Ui` | app | ScreenClient | AppState, the terminal receiver |
 | `VideoWindow.Handler` | ui | VideoWindow | ScreenClient |
 
 Rules that every implementation keeps:
 
 - `ScreenCapture`: a frame from `grab()` is valid until the next `grab()`
   or `close()`, and only the thread that reads the frames calls either.
-- `WfssVideoSource.configure()` returns at once; the work happens on the
-  source's own thread. `stop()` only signals and waits; the thread closes
-  its capture on the way out.
+- `WfssVideoSource.configure()` returns at once and produces exactly the
+  width and height the host chose; the work happens on the source's own
+  thread. A frame goes to the host only tagged with the configuration of
+  its size.
 - Every buffer that held a picture or sound is overwritten before it is
-  released, where the code owns it: the encoded frames kept for sending
-  again (`WfssOutFrame.wipe`), the frames being put back together and the
-  decoder queue (`WfssInFrame.wipe`, `WfssReassembler.wipeAll`), the
-  datagram buffers of both loops, the FFmpeg frames (`Ff.wipe`), the
-  native sound buffers (`ae_wipe`), the JVM sound buffer (`wipeBuffer`).
-  The audio engine copies samples into the Java array itself, so the JVM
-  never makes a copy nobody wipes.
-- `WfssLinks.allows()` is cheap and may be called often; an implementation
-  that asks the system (Android) caches its answer for a short while.
-- `WssKeyVault.seal()` must be reversible by `open()` on this device: the
-  core checks the round trip before replacing a plain key.
+  released, where the code owns it: the access units handed to the host,
+  the FFmpeg frames (`Ff.wipe`), the native sound buffers (`ae_wipe`), the
+  JVM sound buffer (`wipeBuffer`), the decoded audio. The host erases its
+  own copies.
+- `WfssLinks.allows()` is cheap and may be called often.
 
 ## 4. Threads
 
 | Thread | Owner | Does |
 | ------ | ----- | ---- |
-| `screen-server` | ScreenServer | prepare (portal dialog, encoders, sound), accept loop |
-| `screen-session` | ScreenServer | opening and one session (`WfssTransmitter.run`) |
-| `wfss-t-*` | WfssTransmitter | control in, send loop, media in |
+| `wfss-host` | native host | every call into the bundle and WFAS v3 |
+| `wfss-listen`, `wfss-conn-rd`, `wfss-conn-wr`, `wfss-udp`, `wfss-connect` | native host | sockets: they only move bytes |
+| `wfss-disk` | native host | writes of the archive |
+| `wfss-events` | WfssHost | reads the events and hands them to AppState |
+| `screen-server` | ScreenServer | prepare (portal dialog, encoders), caps, sharing on |
 | `wfss-video` / `wfss-gpu-video` | video source | capture, convert, encode |
+| `wfss-audio` | ScreenServer | capture, Opus, to the host |
+| `wfss-portal`, `wfss-lock` | ScreenServer | the window of the system for a grant; the lock of the screen |
 | `wfss-pipewire` | wfss_wayland.c | PipeWire stream, copies the newest frame |
 | `input-watchdog` | InputInjector | lets go of keys held by a silent device |
-| `screen-client`, `screen-client-input` | ScreenClient | receiver session, input towards the transmitter |
 | Swing event thread | ui | everything drawn, every answer to a question |
 
 ## 5. Data flows
 
-Transmitter, one session:
+This PC as T:
 
 ```
 portal / gdigrab / ddagrab
    -> ScreenCapture.grab()            (newest frame only, in RAM)
-   -> Converter (sws)                 (into the encoder's own frame)
-   -> VideoEncoder                    (H.264 / H.265, keyframes on request)
-   -> WfssFrameSink.frame()           (Annex-B access unit)
-   -> WfssTransmitter: fragment, seal (ChaCha20-Poly1305), pace
-   -> UDP to the address of the session only
-sound: AudioEngine loopback -> WfasServer -> UDP (WFAS v2, PCM or agreed Opus)
-input: TCP control channel (encrypted) -> InputInjector -> InputBackend
+   -> Converter (sws)                 (into the encoder's own frame, exact size)
+   -> VideoEncoder                    (H.264, keyframes when the host asks)
+   -> WfssFrameSink.frame()           (Annex-B access unit, capture instant)
+   -> WfssHost.video                  (configuration, keyframe flag)
+   -> native host: level, fragments, seal, pace -> UDP 14115
+sound: AudioEngine loopback -> PcmFramer -> Opus CBR -> WfssHost.audio
+       -> native host: padded to the size of AUDIO, sealed
+control: TCP 14114 -> native host (grant, epoch, filters of section 33)
+       -> Inject events -> InputInjector -> PortalBackend (Linux) / RobotBackend
 ```
 
-Opening (transmitter):
+Who gets in, the pairs, the questions, the grant: all in the native host
+(sections 13 to 17, 28 to 32 of the specification). The window shows the
+question it was asked to, and gives back the answer to that one only.
+
+This PC as R:
 
 ```
-accept -> Lan.isLocal (peer and our end) -> WfssOpenings.admit (place, deadline armed)
-       -> preamble -> WfssAccept: paired handshake | watch-only exchange
-       -> ScreenServer: busy? pairing? ask the person? -> session
-```
-
-Opening (receiver): `ScreenClient.connect` with an intent (PAIRED, PAIR,
-UNVERIFIED). A paired transmitter that answers with another key, that does
-not know this device, or that asks to pair, is a `WssRefusal`: the
-connection stops and the window says why. Watching unverified happens
-only when the person chooses it then.
-
-Receiver, one session:
-
-```
-UDP -> open (authenticate, anti-replay) -> reassemble -> WfssVideoSink
-    -> DesktopVideoSink: decode -> scale to the window -> two image buffers -> paint
-WFAS -> WfasClient -> (Opus decoder) -> JavaSoundSink
-VideoWindow key/mouse (only with Control on) -> TCP control channel
+native host: probes of WFAS v3, handshake, session, records, media,
+             checks before the decoder (section 24.5)
+   -> VideoFrame / AudioFrame events -> ScreenClient
+   -> DesktopVideoSink: decode -> scale to the window -> paint
+   -> FfOpusDecoder -> JavaSoundSink
+VideoWindow key/mouse (only while CONTROL_STATE is 1) -> WfssHost.input -> TCP 14114
 ```
 
 ## 6. Privacy: every piece of data, where it lives, for how long
@@ -228,55 +216,47 @@ VideoWindow key/mouse (only with Control on) -> TCP control channel
 | Data | Where | Lifetime | Seen by |
 | ---- | ----- | -------- | ------- |
 | settings | `config.properties`, owner-only, no date inside (Windows: `%LOCALAPPDATA%`, never the roaming profile) | until changed or erased | this user |
-| key of this PC | `identity.key`, owner-only; sealed ("WSSK" format) by DPAPI, the Keychain or the Secret Service where reachable | until erased (the keystore entry too) | this user |
-| paired receivers | `devices.tsv` (public key, name) | until removed or erased | this user |
-| paired transmitters | `transmitters.tsv` (public key, name) | until removed or erased | this user |
-| screen pictures | native and JVM buffers, frames kept for resending (at most a fraction of a second) | wiped when let go and at session end | the session's peer, encrypted |
-| sound | a few reused buffers | wiped at stream end | the WFAS client on the same link (not encrypted, WFAS v2) |
+| the archive of WFSS (pairs: keys, chains, permissions, the names given here; the settings of section 6.7) | `archive` in `$XDG_DATA_HOME/wifi-screen-streaming` (macOS: `~/Library/Application Support/wfss/archive`, Windows: `%LOCALAPPDATA%\wfss\archive`), mode 0600, sealed with K_arch | until a pair is removed or everything is erased | this user |
+| K_arch | the Secret Service (Linux), the login Keychain (macOS), `archive.key` sealed by DPAPI (Windows) | until erased | this user, through the keystore |
+| the lock of the archive | `archive.lock` (empty) | kept | - |
+| guest pairs | memory of the host | one session | - |
+| screen pictures | native and JVM buffers, frames kept by the host for resending (a fraction of a second) | wiped when let go and at session end | the viewers, encrypted |
+| sound | a few reused buffers | wiped at stream end | the viewers, encrypted |
 | input events, typed text | memory, one message at a time | until applied | nobody else; never the clipboard |
 | event list | memory, at most 800 lines | until the program closes | the window |
-| session keys, PINs, SAS | memory | the session or the pairing | nobody; wiped on close |
-| Wayland restore token | memory | this run of the program | the portal (persist mode 1: not kept by it either) |
-| addresses of peers | memory | the session (and the opening) | the event list only |
-| who is watching | the badge / a transient desktop notification | the session | this screen; the notification is marked transient, not kept in the desktop's history |
-| mDNS announcement | the local link | while the transmitter is free | the local network: name ("Windows PC", "Mac", "Linux PC" unless chosen), port, version |
+| codes, PINs, the six digits, session keys | memory | the pairing / session | nobody; erased |
+| portal sessions | memory; no restore token for control (persist mode 0) | one grant | the portal |
+| addresses of peers | memory | the session | the event list only |
+| who is watching | the badge / a transient desktop notification | the session | this screen |
 | native libraries | owner-only temp copy (RAM on Linux) | deleted once loaded | - |
 
 Written by nobody, ever: logs, screenshots, recordings, crash reports,
 core dumps, heap dumps (the launcher turns them off), statistics,
 telemetry, update checks. The JVM refuses agents (`DisableAttachMechanism`).
+The files of the previous protocol (`identity.key`, `devices.tsv`,
+`transmitters.tsv`) are overwritten and deleted at the first start.
 
 ## 7. Security boundaries
 
-- **Network**: listening only on the IPv4 addresses of the physical
+- **The protocol** is the bundle, unmodified, run by the native host. The
+  Kotlin side never decides who gets in, never sees a key, and never
+  builds a record.
+- **Network**: the host gets only the IPv4 addresses of the physical
   interfaces (Wi-Fi, Ethernet, USB, hotspot) through `WfssLinks`: never
   loopback, VPNs, tunnels, virtual machines, containers, ZeroTier,
-  Tailscale or mobile data, never IPv6, never the wildcard address. The
-  settings can narrow it to one interface. The only exception is the WFAS
-  v2 server, whose socket stays as the protocol has it (the wildcard
-  address): it drops every datagram that does not come from the same
-  subnet of an allowed interface (`Lan.sameLink`), which changes nothing on
-  the wire. Connecting only to numeric local addresses; names are never
-  resolved; `Proxy.NO_PROXY` everywhere.
-- **Openings** (`WfssOpenings`): at most 16 at once and 2 per address, each
-  under a deadline from the first byte (10 s for the preamble, 10 s for the
-  machine part of the handshake, people's time only while people answer).
-  When all places are taken, the oldest opening that has had 3 s and only
-  waits for a machine gives its place: nobody holds the door shut by
-  leaving connections half open.
-- **Who gets in** (ScreenServer): paired devices prove their key;
-  unpaired ones may only watch, and only as the settings say (never / ask
-  / always). Never while a pairing PIN is on screen. A paired device
-  pre-empts an unpaired viewer. Questions are rate limited per address and
-  globally.
-- **Control** only on verified sessions, only if the settings allow it,
-  and on Linux only if the person allowed it in the desktop's dialog.
+  Tailscale or mobile data. The settings can narrow it to one interface.
+  No mDNS, no announcement: a paired device is found by probes of WFAS v3.
+- **Questions**: Yes works only after 1 s, No is first, no answer in 30 s
+  is a no (the host counts it), after noes the requests of a pair pause
+  (section 40.1), and "accept the requests of <name> again" undoes it.
+- **Control**: only when the person turned it on (*Settings > Access*),
+  only where the lock of the screen can be read, a yes with three digits
+  typed on this PC for every grant, a window of the system for every grant
+  on Linux, at most 30 minutes, ended by the lock or by *Stop and revoke*.
 - **Technical log** (`WfssLog`): off unless the person turns it on
   (Settings > Privacy, or `--debug`). It then goes to the terminal of this
-  run only, never to a file: one line a second per part (transmitter,
-  capture and encoder, receiver network, decoder, ffmpeg's own warnings).
-  It never carries picture, sound, input, keys, PINs or codes; whoever
-  adds a line keeps to that.
+  run only, never to a file. It never carries picture, sound, input, keys,
+  PINs or codes; whoever adds a line keeps to that.
 - **Seeing who is there**: while a session runs, `SessionBadge` shows who
   watches or controls, with Stop. Windows and macOS: an always-on-top,
   non-focusable banner at the top of the screen and a red dot on the tray
@@ -284,18 +264,6 @@ telemetry, update checks. The JVM refuses agents (`DisableAttachMechanism`).
   a transient desktop notification says who; the desktop's own
   screen-sharing indicator shows that the screen is shared. The window
   never minimises itself when control starts.
-- **Refusals instead of downgrades**: a paired transmitter with another
-  key (`KEY_CHANGED`), one that does not know this device (`UNKNOWN_KEY`,
-  `FORGOTTEN`) or asks to pair (`ASKS_TO_PAIR`) stops the connection. A
-  name that matches a paired device while the key is unknown is flagged as
-  suspicious and asks for two confirmations before watching unverified.
-- **Sound**: WFAS v2 is not encrypted and is not changed. Outside a
-  verified session this program, as a receiver, asks only for PCM (no
-  Opus decoder on unauthenticated data) and says the sound is not
-  encrypted.
-- **Everything parsed** from the network has an exact length, bounded
-  counts and bounded sizes (pictures at most 8192 on a side, 36 Mpx;
-  audio 8-192 kHz, 1-8 channels).
 - **Linux**: Wayland only (section 8).
 
 ## 8. Linux: Wayland only
@@ -323,14 +291,18 @@ keystroke and can inject input anywhere. The program refuses to run there:
   `ScreenServer.openSource`. A new encoder: add it to
   `Encoders.candidates` and, if it needs options, to `VideoEncoder.open`.
 - A new input target: implement `InputBackend`.
-- Anything in `core/` is shared: change it here, run the self-checks
-  (`gradlew checkWfss checkHandshake checkCrypto`), copy it to Android.
+- Anything in `core/` or `native/wfss-host` is shared: change it here, run
+  `gradlew check` (and the network namespace test of the README), copy it
+  to Android.
+- `wfss/` is never edited: a new publication of the bundle replaces it,
+  with `wfss.sha256` and the two `WFSS-*.txt` licence copies.
+- A command or an event of the host changes `api.rs` and `WfssHost.kt`
+  together, field for field.
 - A new file written to disk is a privacy change: it must be listed in
-  `Config.storedFiles`, shown on the Privacy page and added to section 6.
-- A new keystore: implement `WssKeyVault` with a new `id` (Windows 1, macOS
-  2, Linux 3, Android 4 are taken) and choose it in `DesktopVault`.
+  `Config.storedFiles` or `AppState.storedFiles`, shown on the Privacy page
+  and added to section 6.
 - A new kind of interface to exclude: add its name to `Lan.NOT_LAN_NAMES`
-  or `NOT_LAN_WORDS`, and a check in `checkLan`.
+  or `NOT_LAN_WORDS`.
 - Dependencies: only Maven Central and Google's Maven (for Google's
   groups). After any version change, regenerate
   `gradle/verification-metadata.xml` and read the diff (README). The

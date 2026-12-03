@@ -125,35 +125,10 @@ fun SettingsPage(state: AppState) {
 private fun PictureSettings(state: AppState, enabled: Boolean) {
     val o = state.options
     Group("Picture") {
-        SwitchSetting("Send the picture", "Off: this PC only takes commands from paired devices.", o.video, enabled) { state.update(o.copy(video = it)) }
-        Choice(
-            "Profile",
-            WfssProfile.named(o.profile).hint,
-            WfssProfile.entries.map { it.key to it.label },
-            o.profile,
-            enabled
-        ) { state.update(o.copy(profile = it)) }
-        Choice("Codec", "H.265 needs less bandwidth; not every device decodes it.", listOf(false to "H.264", true to "H.265"), o.hevc, enabled) {
-            state.update(o.copy(hevc = it))
-        }
-    }
-    Group("Frame rate") {
-        SwitchSetting("Auto", "Lower when the network is tight, never above the maximum.", o.autoFps, enabled) { state.update(o.copy(autoFps = it)) }
-        NumberSetting(if (o.autoFps) "Maximum" else "Fixed", "frames per second", o.fps.toLong(), 1L..240L, enabled) { state.update(o.copy(fps = it.toInt())) }
-        if (o.autoFps) NumberSetting("Minimum", null, o.minFps.toLong(), 1L..240L, enabled) { state.update(o.copy(minFps = it.toInt())) }
-    }
-    Group("Size") {
-        SwitchSetting("Auto", "Smaller when the network is tight.", o.autoScale, enabled) { state.update(o.copy(autoScale = it)) }
-        NumberSetting(if (o.autoScale) "Largest" else "Fixed", "percent of the screen", o.scale.toLong(), 10L..100L, enabled) { state.update(o.copy(scale = it.toInt())) }
-        if (o.autoScale) NumberSetting("Smallest", "percent", o.minScale.toLong(), 10L..100L, enabled) { state.update(o.copy(minScale = it.toInt())) }
-    }
-    Group("Bitrate") {
-        SwitchSetting("Auto", "Follows what the network carries.", o.autoBitrate, enabled) { state.update(o.copy(autoBitrate = it)) }
-        NumberSetting(if (o.autoBitrate) "Start at" else "Fixed", "kbps", o.bitrate / 1000, 100L..500_000L, enabled) { state.update(o.copy(bitrate = it * 1000)) }
-        if (o.autoBitrate) {
-            NumberSetting("Lowest", "kbps", o.minBitrate / 1000, 100L..500_000L, enabled) { state.update(o.copy(minBitrate = it * 1000)) }
-            NumberSetting("Highest", "kbps, 0 for what the picture needs", o.maxBitrate / 1000, 0L..500_000L, enabled) { state.update(o.copy(maxBitrate = it * 1000)) }
-        }
+        SwitchSetting("Send the picture", "Off: paired devices get only the sound.", o.video, enabled) { state.update(o.copy(video = it)) }
+        Hint("The size, the frame rate and the bitrate are chosen for all the viewers together, within what each one can take (section 26 of the specification): only the maxima are set here.")
+        NumberSetting("Highest frame rate", "frames per second", o.fps.toLong(), 1L..144L, enabled) { state.update(o.copy(fps = it.toInt())) }
+        NumberSetting("Highest bitrate", "kbps", o.bitrate / 1000, 100L..500_000L, enabled) { state.update(o.copy(bitrate = it * 1000)) }
     }
     if (!LinuxDesktop.isLinux) {
         Group("Capture and encoder") {
@@ -170,7 +145,7 @@ private fun PictureSettings(state: AppState, enabled: Boolean) {
         }
     } else {
         Group("Capture") {
-            Hint("On Linux the screen is shared through the desktop's own dialog (Wayland portal) when the transmitter starts. X11 is never used.")
+            Hint("On Linux the screen is shared through the desktop's own dialog (Wayland portal) when sharing starts. X11 is never used.")
         }
     }
 }
@@ -179,16 +154,14 @@ private fun PictureSettings(state: AppState, enabled: Boolean) {
 private fun SoundSettings(state: AppState, enabled: Boolean) {
     val o = state.options
     Group("Sound of this PC") {
-        SwitchSetting("Send the sound", "Over WFAS v2, on the local network. WFAS is not encrypted.", o.audioPort > 0, enabled) {
-            state.update(o.copy(audioPort = if (it) 9090 else 0))
+        SwitchSetting("Send the sound", "Opus inside WFSS, encrypted like the picture, to the viewers that ask for it.", o.audioInternal, enabled) {
+            state.update(o.copy(audioInternal = it))
         }
-        if (o.audioPort > 0) {
-            NumberSetting("Port", null, o.audioPort.toLong(), 1024L..65535L, enabled) { state.update(o.copy(audioPort = it.toInt())) }
-            Choice("Channels", null, listOf(1 to "Mono", 2 to "Stereo"), o.audioChannels, enabled) { state.update(o.copy(audioChannels = it)) }
+        if (o.audioInternal) {
             Choice(
                 "Sound to send",
                 if (o.audioCapture == CAPTURE_CABLE) {
-                    "Only one output device, chosen below: usually a virtual cable that the programs to send play to. The legacy way of WiFi Audio Streaming."
+                    "Only one output device, chosen below: usually a virtual cable that the programs to send play to."
                 } else {
                     "Everything this PC plays, taken by the native engine."
                 },
@@ -201,19 +174,6 @@ private fun SoundSettings(state: AppState, enabled: Boolean) {
             } else {
                 SwitchSetting("Mute this PC while sending", null, o.audioMuteLocal, enabled) { state.update(o.copy(audioMuteLocal = it)) }
             }
-            Choice(
-                "Compression",
-                "Opus only between two WiFi Screen Streaming apps that agree on it; WFAS itself is unchanged.",
-                listOf(AUDIO_AUTO to "Auto", AUDIO_NEVER to "Never", AUDIO_ALWAYS to "Always"),
-                o.audioCompression,
-                enabled
-            ) { state.update(o.copy(audioCompression = it)) }
-            SwitchSetting(
-                "Also serve WiFi Audio Streaming clients",
-                "Off: only the receiver of the running session gets the sound. On: any WFAS client of the network can listen.",
-                o.audioOpen,
-                enabled
-            ) { state.update(o.copy(audioOpen = it)) }
         }
     }
 }
@@ -302,27 +262,19 @@ private fun CableSettings(state: AppState, enabled: Boolean) {
 private fun NetworkSettings(state: AppState, enabled: Boolean) {
     val o = state.options
     Group("Network") {
-        Hint("This program only talks to the local network. It never connects to the Internet and never looks names up.")
-        NumberSetting("Control port", null, o.port.toLong(), 1024L..65535L, enabled) { state.update(o.copy(port = it.toInt())) }
+        Hint("This program only talks to the local network. It never connects to the Internet, never looks names up and announces nothing: a paired device finds it with probes that only the two can make.")
         TextSetting(
-            "Name shown to other devices",
-            "Every device on this network sees it. Empty: \"${neutralName()}\", which says nothing about who you are.",
+            "Name declared when pairing",
+            "Shown to the other device while you pair, never after: there each device keeps the name its person gives. Empty: \"${neutralName()}\".",
             o.name, enabled
-        ) { state.update(o.copy(name = it)) }
-        Choice(
-            "Link",
-            "USB: only the phone's USB tethering. Wi-Fi: only the normal network.",
-            listOf(LINK_AUTO to "Auto", LINK_USB to "USB cable", LINK_WIFI to "Wi-Fi"),
-            o.linkMode,
-            enabled
-        ) { state.update(o.copy(linkMode = it)) }
+        ) { state.update(o.copy(name = cleanName(it))) }
         InterfaceChoice(state, enabled)
-        SwitchSetting(
-            "Announce this PC on the network",
-            "mDNS, so receivers can list it. Only while nobody is connected, and only the name above.",
-            o.mdns,
-            enabled
-        ) { state.update(o.copy(mdns = it)) }
+        NumberSetting("Most viewers at once", "1 to 16", o.maxViewers.toLong(), 1L..16L, enabled) { state.update(o.copy(maxViewers = it.toInt())) }
+        SwitchSetting("Multicast", "One stream for the viewers that can join a group, where the network carries multicast.", o.multicast, enabled) {
+            state.update(o.copy(multicast = it))
+        }
+        SwitchSetting("DSCP marks", "Mark the packets for the queues of the network: sound and control first.", o.dscp, enabled) { state.update(o.copy(dscp = it)) }
+        Hint("Ports: TCP 14114 (control), UDP 14114 (pairing and probes, WFAS v3), UDP 14115 (picture and sound).")
     }
 }
 
@@ -361,23 +313,14 @@ private fun InterfaceChoice(state: AppState, enabled: Boolean) {
 private fun AccessSettings(state: AppState, enabled: Boolean) {
     val o = state.options
     Group("Who may watch") {
-        Choice(
-            "Devices that never paired",
-            when (o.watch) {
-                WATCH_PAIRED -> "Only paired devices can open a session."
-                WATCH_OPEN -> "Anyone on the local network can watch, without asking. Not recommended."
-                else -> "They may watch after you say yes here, one at a time. Never while a pairing PIN is on screen."
-            },
-            listOf(WATCH_PAIRED to "Never", WATCH_ASK to "Ask me", WATCH_OPEN to "Always"),
-            o.watch,
-            enabled
-        ) { state.update(o.copy(watch = it)) }
-        if (o.watch == WATCH_OPEN) Warning("Anyone on this network can see this screen without asking.")
+        Hint("Only paired devices, and each as you set it on the Devices page: never, ask every time, or always. A device that never paired can only pair, through the pairing window, or watch once as a guest after a yes here.")
     }
-    Group("Mouse and keyboard") {
+    Group("Control of this PC") {
         SwitchSetting(
-            "Paired devices may control this PC",
-            "Never devices that only watch. " + if (LinuxDesktop.isLinux) "On Wayland the desktop asks once more in its own dialog." else "",
+            "Paired devices may ask for control",
+            "Every grant needs a yes here with the code shown on the device that asks" +
+                (if (LinuxDesktop.isLinux) ", then the window of the desktop (RemoteDesktop portal)" else "") +
+                ", and lasts at most 30 minutes. No desktop has been proved for control yet (section 38 of the specification): turning this on is your choice.",
             o.input,
             enabled
         ) { on ->
@@ -386,6 +329,9 @@ private fun AccessSettings(state: AppState, enabled: Boolean) {
             } else {
                 state.update(o.copy(input = false))
             }
+        }
+        SwitchSetting("Block the Super key in combinations", "The other device cannot press Super together with other keys.", o.superBlocked, enabled) {
+            state.update(o.copy(superBlocked = it))
         }
     }
 }
@@ -460,8 +406,8 @@ private fun PrivacySettings(state: AppState) {
             "mouse and keyboard events and typed text",
             "the event list, which lives in memory and is gone when the program closes",
             "addresses or names of devices that connected, and when they did",
-            "PINs, verification codes and session keys",
-            "the grant of a Wayland desktop to share its screen: asked again at every start of the program"
+            "PINs, pairing codes, session keys and the codes of control",
+            "the grant of a Wayland desktop to share its screen: asked again at every start of the program, and the window of control at every grant"
         )) Text("- $line", style = MaterialTheme.typography.bodyMedium)
     }
     Group("Network") {
@@ -469,11 +415,12 @@ private fun PrivacySettings(state: AppState) {
             "local network only: it listens only on local addresses and connects only to them",
             "no Internet connection of any kind: no updates, no statistics, no crash reports",
             "names are never resolved: only numeric addresses are used",
-            "picture, control and keys travel encrypted; WFAS sound is not encrypted, by its protocol"
+            "picture, sound, control and keys travel encrypted (WFSS on WFAS v3, post-quantum hybrid handshake)",
+            "nothing is announced: no mDNS, no beacons except while a pairing window with a PIN is open"
         )) Text("- $line", style = MaterialTheme.typography.bodyMedium)
     }
     Group("Erase everything") {
-        Hint("Removes the settings, the key of this PC and both lists of paired devices. Every device will have to pair again.")
+        Hint("Removes the settings, the archive with every pair and its key in ${DesktopArchive.label}. Every device will have to pair again.")
         if (confirm) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(onClick = { confirm = false }) { Text("Keep everything") }
