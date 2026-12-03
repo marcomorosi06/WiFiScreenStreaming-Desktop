@@ -103,6 +103,13 @@ compose.desktop {
         if (jbrHome != null) javaHome = jbrHome!!
         jvmArgs += hardenedJvmArgs()
 
+        // The release build shrinks the jars with ProGuard: the rules keep the
+        // classes bound by JNI and JavaCPP, and silence the optional
+        // integrations of JavaCV that are not shipped (compose-desktop.pro).
+        buildTypes.release.proguard {
+            configurationFiles.from(project.file("compose-desktop.pro"))
+        }
+
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Deb, TargetFormat.Rpm, TargetFormat.Msi)
 

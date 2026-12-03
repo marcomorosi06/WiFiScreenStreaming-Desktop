@@ -76,6 +76,12 @@ All notable changes to WiFi Screen Streaming (Desktop).
   the next time a screen is watched.
 - The question of control shows the seconds left of its 30, and that
   without an answer the device that asks waits 60 s before asking again.
+- Release build (`createReleaseDistributable`, `packageRelease*`): ProGuard
+  rules in `compose-desktop.pro` keep the classes bound by JNI (the native
+  libraries of this program) and all of JavaCPP and JavaCV, which load by
+  reflection, and silence the optional integrations of JavaCV that are not
+  shipped (Maven, OSGi, SLF4J, JOGL, JavaFX, libGDX, Android, CPython).
+  Before, ProGuard stopped on 930 unresolved references.
 
 ### Licences and dependencies
 
