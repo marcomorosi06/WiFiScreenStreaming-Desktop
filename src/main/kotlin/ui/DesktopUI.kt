@@ -233,6 +233,34 @@ fun EventList(state: AppState) {
  */
 @Composable
 private fun Questions(state: AppState) {
+    state.screenKeep?.let { (seconds, keep, back) ->
+        var left by remember(state.screenKeep) { mutableStateOf(seconds) }
+        LaunchedEffect(state.screenKeep) {
+            while (left > 0) {
+                delay(1_000)
+                left--
+            }
+        }
+        Question(
+            title = "Only the WFSS screen?",
+            lines = listOf(
+                "The screens of this PC are off: everything is on the device that watches.",
+                "",
+                "Without an answer they come back in $left s, and the sharing ends."
+            ),
+            no = "Back to this PC",
+            yes = "Keep",
+            onNo = {
+                state.screenKeep = null
+                back()
+            },
+            onYes = {
+                state.screenKeep = null
+                keep()
+            }
+        )
+        return
+    }
     state.controlWarning?.let { proceed ->
         Question(
             title = "Remote control",

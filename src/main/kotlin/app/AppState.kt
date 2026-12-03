@@ -88,6 +88,16 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
     var viewers by mutableStateOf<List<WfssViewer>>(emptyList())
         private set
     var controlled by mutableStateOf(false)
+
+    /** The screens of this PC and the virtual one (its id), while it exists. */
+    var screenMap by mutableStateOf<Pair<List<DisplayOutput>, String>?>(null)
+
+    /** The question of Only WFSS while it is open: seconds, keep, back. */
+    var screenKeep by mutableStateOf<Triple<Int, () -> Unit, () -> Unit>?>(null)
+
+    /** The screens of this PC before Start, for the map (read off the interface thread). */
+    var screenPreview by mutableStateOf<List<DisplayOutput>?>(null)
+
         private set
     var window by mutableStateOf<PairWindow?>(null)
         private set
@@ -230,7 +240,10 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
             is WfssEvent.Question -> question = Asked(e)
             is WfssEvent.QuestionHide -> if (question?.q?.id == e.id) question = null
             is WfssEvent.Watch -> watchEvent(e)
-            is WfssEvent.Viewers -> viewers = e.viewers
+            is WfssEvent.Viewers -> {
+                viewers = e.viewers
+                server?.onViewers(e.viewers)
+            }
             is WfssEvent.Portal -> when (e.op) {
                 Wfss.PORTAL_GRANTED -> controlled = true
                 Wfss.PORTAL_ENDED -> {
@@ -333,7 +346,10 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
     // ------------------------------------------------------------ settings
 
     fun update(next: Options) {
+        val before = options
         options = next
+        if (running && next.screenMode != before.screenMode) changeScreenMode(next.screenMode)
+        else if (running && (next.screenSide != before.screenSide || (next.screenPlace.isEmpty() && before.screenPlace.isNotEmpty()))) server?.setSide(next.screenSide)
         DesktopLinks.listenOn = next.listenOn
         AppDebug.apply(next.debugLog)
         Config.save(next)
@@ -374,7 +390,14 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
             options, h,
             onEvent = { m -> post { say(m) } },
             onStats = { s -> post { stats = s } },
-            onControlled = { c -> post { controlled = c } }
+            onControlled = { c -> post { controlled = c } },
+            onScreens = { list, id -> post { screenMap = if (list.isEmpty()) null else list to id } },
+            onScreenConfirm = { seconds, keep, back ->
+                post { screenKeep = Triple(seconds, keep, back) }
+                val close: () -> Unit = { post { screenKeep = null } }
+                close
+            },
+            onScreenEnd = { post { if (running) stop() } }
         )
         server = made
         running = true
@@ -389,8 +412,44 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
         }, "screen-server").apply { isDaemon = true }.start()
     }
 
+    /**
+     * One click: extend and only switch on the same virtual screen; to or
+     * from mirror the sharing starts again (the receivers reconnect).
+     */
+    private fun changeScreenMode(mode: String) {
+        val s = server ?: return
+        val virtualNow = s.screenMode != SCREEN_MIRROR
+        if (virtualNow && mode != SCREEN_MIRROR && s.setOnly(mode == SCREEN_ONLY)) return
+        stop()
+        start()
+    }
+
+    fun refreshScreenPreview() {
+        val reader = Thread {
+            val list = DisplayLayouts.find()?.outputs()
+            post { screenPreview = list }
+        }
+        reader.name = "wfss-screens-preview"
+        reader.isDaemon = true
+        reader.start()
+    }
+
+    /** Dropped on the map and applied: kept (relative to the main screen), and set now while sharing. */
+    fun placeVirtual(outputs: List<DisplayOutput>, x: Int, y: Int) {
+        val main = mainOf(outputs.filter { it.name != PREVIEW_NAME && it.name != (screenMap?.second ?: "") }) ?: return
+        val place = (x - main.x).toString() + "," + (y - main.y)
+        update(options.copy(screenPlace = place))
+        if (running) server?.moveVirtual(x, y)
+    }
+
+    /** Dropped on the map: x, y of the virtual screen, logical pixels. */
+    fun moveVirtual(x: Int, y: Int) {
+        server?.moveVirtual(x, y)
+    }
+
     fun stop() {
         server?.stop()
+        screenMap = null
         server = null
         running = false
         stats = null

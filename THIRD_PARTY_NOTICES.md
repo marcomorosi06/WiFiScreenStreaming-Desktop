@@ -45,6 +45,8 @@ system and keep their own licences:
 | GLib / GIO | LGPL-2.1-or-later | D-Bus calls to the desktop portal and notifications |
 | libsecret (required on Linux) | LGPL-2.1-or-later | the key of the archive of WFSS in the Secret Service (section 6.2 of the specification) |
 | PulseAudio client libraries (`libpulse`, `libpulse-simple`), or PipeWire's | LGPL-2.1-or-later | the sound of this PC on Linux |
+| `kscreen-doctor` (libkscreen, KDE Plasma) | GPL-2.0-or-later | run as a separate program for virtual screens: reads and sets the layout of the screens |
+| `bash` | GPL-3.0-or-later | run as a separate program: the guard that brings the physical screens back (virtual screens, Only WFSS) |
 | Windows: WASAPI, DPAPI, SendInput; macOS: ScreenCaptureKit, Keychain, CoreGraphics | system | sound, the key of the archive, typing |
 
 ## Licence texts

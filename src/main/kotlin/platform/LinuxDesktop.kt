@@ -68,6 +68,7 @@ object WaylandNative {
     @JvmStatic external fun nativeCancelGeneration(): Int
     @JvmStatic external fun nativeCancel()
     @JvmStatic external fun nativeOpen(withInput: Boolean, restore: String?, generation: Int, persist: Int): Long
+    @JvmStatic external fun nativeOpenVirtual(generation: Int): Long
     @JvmStatic external fun nativeLastError(): String
     @JvmStatic external fun nativeInfo(handle: Long, info: IntArray)
     @JvmStatic external fun nativeRestoreToken(handle: Long): String?
@@ -402,6 +403,33 @@ class WaylandSession private constructor(
                 return null
             }
             return WaylandSession(handle, true, info[1], info[2])
+        }
+
+        /**
+         * A new virtual screen of the desktop, shared without control and
+         * never remembered (no restore token). The desktop removes it when
+         * this session closes, also when this program dies.
+         */
+        fun openVirtual(onEvent: (String) -> Unit, keepGoing: () -> Boolean): WaylandSession? {
+            if (!WaylandNative.load()) {
+                onEvent("wayland: ${WaylandNative.error}")
+                return null
+            }
+            val generation = WaylandNative.nativeCancelGeneration()
+            onEvent("wayland: the desktop is asked for a new virtual screen")
+            val handle = WaylandNative.nativeOpenVirtual(generation)
+            if (handle == 0L) {
+                onEvent("wayland: no virtual screen: ${WaylandNative.nativeLastError()}")
+                return null
+            }
+            if (!keepGoing()) {
+                WaylandNative.nativeClose(handle)
+                return null
+            }
+            val info = IntArray(5)
+            WaylandNative.nativeInfo(handle, info)
+            onEvent("wayland: virtual screen made" + if (info[1] > 0) " (${info[1]}x${info[2]})" else "")
+            return WaylandSession(handle, false, info[1], info[2])
         }
 
         /** Stops a dialog that is still waiting for an answer: used by Stop. */

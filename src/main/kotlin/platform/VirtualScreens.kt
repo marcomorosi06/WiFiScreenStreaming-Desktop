@@ -1,0 +1,746 @@
+/*
+ * Copyright (c) 2026 Marco Morosi
+ *
+ * Licensed under the EUPL, Version 1.2 or - as soon they will be approved by
+ * the European Commission - subsequent versions of the EUPL (the "Licence");
+ * You may not use this work except in compliance with the Licence.
+ * You may obtain a copy of the Licence at:
+ *
+ * https://joinup.ec.europa.eu/software/page/eupl
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the Licence is distributed on an "AS IS" basis,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the Licence for the specific language governing permissions and
+ * limitations under the Licence.
+ */
+
+import java.io.File
+import java.io.OutputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/*
+ * Module: platform/virtual-screens
+ *
+ * The receivers as screens of this PC (Linux only, outside the protocol:
+ * for WFSS the picture is still one screen of T). Three modes:
+ *
+ *   mirror  the usual sharing of an existing monitor;
+ *   extend  a new virtual screen, placed next to the main one;
+ *   only    the same virtual screen, with the physical screens turned off.
+ *
+ * The virtual screen is made by the ScreenCast portal (source type 4) and
+ * exists only while its portal session lives: the desktop removes it when
+ * the session closes, also when this program dies. Its place and the
+ * physical screens are set through a DisplayLayout, one per desktop
+ * (KDE Plasma only for now).
+ *
+ * Never without a screen. The physical screens are turned off only when:
+ * the virtual screen is enabled, someone is watching it, and a guard
+ * process is running. Then:
+ *   - a window asks to keep it, and puts the physical screens back after
+ *     CONFIRM_SECONDS without an answer;
+ *   - with nobody watching for VIEWER_GRACE_MS, when the portal session
+ *     ends, when the virtual screen disappears, on Stop and on exit, the
+ *     physical screens come back;
+ *   - the guard is a separate process (bash) that ignores SIGINT, SIGHUP,
+ *     SIGTERM and SIGQUIT; it puts the physical screens back when this
+ *     program dies or stops answering for GUARD_SILENCE_S;
+ *   - nothing is ever saved for the physical-only setup: after a forced
+ *     restart the virtual screen does not exist, so the desktop uses the
+ *     configuration it had for the physical screens alone.
+ * Control is never offered in extend or only (ScreenServer).
+ */
+
+const val SCREEN_MIRROR = "mirror"
+const val SCREEN_EXTEND = "extend"
+const val SCREEN_ONLY = "only"
+val SCREEN_MODES = listOf(SCREEN_MIRROR, SCREEN_EXTEND, SCREEN_ONLY)
+val SCREEN_SIDES = listOf("left", "right", "above", "below")
+
+/** One output of the desktop, in logical pixels. */
+data class DisplayOutput(
+    val id: Int,
+    val name: String,
+    val enabled: Boolean,
+    val x: Int,
+    val y: Int,
+    val width: Int,
+    val height: Int,
+    val priority: Int
+)
+
+/** One desktop's way to read and change the layout of its screens. */
+interface DisplayLayout {
+    val label: String
+
+    /** The connected outputs, or null when they cannot be read. */
+    fun outputs(): List<DisplayOutput>?
+
+    /** The program and arguments that set these outputs as given (enabled, place, priority), in one change; empty when it cannot be said safely. */
+    fun command(target: List<DisplayOutput>): List<String>
+
+    fun apply(target: List<DisplayOutput>): Boolean
+
+    /** What the last failed change said, cut short and printable, for the events. */
+    val lastError: String
+}
+
+/** The main screen: the first by priority among those turned on. */
+fun mainOf(outputs: List<DisplayOutput>): DisplayOutput? =
+    outputs.filter { it.enabled }.minByOrNull { if (it.priority > 0) it.priority else Int.MAX_VALUE }
+
+/** "dx,dy" of Options.screenPlace, or null. */
+fun parsePlace(text: String): Pair<Int, Int>? {
+    val p = text.split(',')
+    if (p.size != 2) return null
+    val x = p[0].trim().toIntOrNull() ?: return null
+    val y = p[1].trim().toIntOrNull() ?: return null
+    return if (x in -100_000..100_000 && y in -100_000..100_000) x to y else null
+}
+
+object DisplayLayouts {
+    /** The layout of this desktop, or null where virtual screens are not supported yet. */
+    fun find(): DisplayLayout? {
+        val desktop = (System.getenv("XDG_CURRENT_DESKTOP") ?: "").uppercase().split(':')
+        if ("KDE" in desktop) return KdeLayout.find()
+        // GNOME (org.gnome.Mutter.DisplayConfig) and wlroots
+        // (wlr-output-management) go here.
+        return null
+    }
+
+    /** A program from a system directory only: never from PATH or the working directory. */
+    internal fun systemProgram(name: String): File? =
+        listOf("/usr/bin", "/bin", "/usr/local/bin", "/run/current-system/sw/bin")
+            .map { File(it, name) }
+            .firstOrNull { it.isFile && it.canExecute() }
+}
+
+/** KDE Plasma 6 (5.27 too): kscreen-doctor, outputs named by their names (checked), never by number. */
+class KdeLayout private constructor(private val doctor: File) : DisplayLayout {
+    override val label = "KDE Plasma (kscreen-doctor)"
+
+    @Volatile
+    override var lastError = ""
+        private set
+
+    override fun outputs(): List<DisplayOutput>? {
+        val text = run(listOf(doctor.path, "-j"), capture = true) ?: return null
+        return try {
+            // Only the JSON: anything printed before it is skipped.
+            val start = text.indexOf('{')
+            if (start < 0) return null
+            val root = MiniJson(text.substring(start)).value() as? Map<*, *> ?: return null
+            (root["outputs"] as? List<*>)?.mapNotNull { parse(it as? Map<*, *> ?: return@mapNotNull null) }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun parse(o: Map<*, *>): DisplayOutput? {
+        if (o["connected"] != true) return null
+        val id = (o["id"] as? Double)?.toInt() ?: return null
+        val pos = o["pos"] as? Map<*, *>
+        val size = o["size"] as? Map<*, *>
+        val scale = (o["scale"] as? Double)?.takeIf { it in 0.25..8.0 } ?: 1.0
+        // The size of the current mode, else "size": both in device pixels.
+        val current = o["currentModeId"]?.toString()
+        val mode = (o["modes"] as? List<*>)?.mapNotNull { it as? Map<*, *> }?.firstOrNull { it["id"]?.toString() == current }
+        val px = (mode?.get("size") as? Map<*, *>) ?: size
+        var w = (((px?.get("width") as? Double) ?: 0.0) / scale).toInt()
+        var h = (((px?.get("height") as? Double) ?: 0.0) / scale).toInt()
+        // Rotation 2 (left) and 8 (right) swap the sides.
+        val rotation = (o["rotation"] as? Double)?.toInt() ?: 1
+        if (rotation == 2 || rotation == 8) w = h.also { h = w }
+        return DisplayOutput(
+            id = id,
+            name = (o["name"] as? String ?: "").filter { it in ' '..'~' }.take(64),
+            enabled = o["enabled"] == true,
+            x = ((pos?.get("x") as? Double) ?: 0.0).toInt(),
+            y = ((pos?.get("y") as? Double) ?: 0.0).toInt(),
+            width = w,
+            height = h,
+            priority = ((o["priority"] as? Double) ?: 0.0).toInt()
+        )
+    }
+
+    override fun command(target: List<DisplayOutput>): List<String> {
+        val args = mutableListOf(doctor.path)
+        for (o in target) {
+            // By name: the numbers of kscreen-doctor change from one run to
+            // the next when a screen is added. A name goes into an argument
+            // only when it is letters, digits, - and _ (no dot: kscreen-doctor
+            // splits on it); otherwise nothing is changed at all.
+            if (!safeName(o.name)) return emptyList()
+            val n = o.name
+            if (o.enabled) {
+                args += "output.$n.enable"
+                args += "output.$n.position.${o.x},${o.y}"
+                if (o.priority > 0) args += "output.$n.priority.${o.priority}"
+            } else {
+                args += "output.$n.disable"
+            }
+        }
+        return args
+    }
+
+    override fun apply(target: List<DisplayOutput>): Boolean {
+        val argv = command(target)
+        if (argv.isEmpty()) {
+            lastError = "a screen has a name that is not used in a command: " + target.joinToString { it.name }
+            return false
+        }
+        return run(argv, capture = false) != null
+    }
+
+    private fun safeName(name: String) = name.length in 1..64 && name.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' }
+
+    private fun run(argv: List<String>, capture: Boolean): String? = try {
+        // When reading, the warnings of Qt on stderr must not mix with the JSON.
+        val b = ProcessBuilder(argv).redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+        if (capture) b.redirectError(ProcessBuilder.Redirect.DISCARD) else b.redirectErrorStream(true)
+        val p = b.start()
+        val out = p.inputStream.readNBytes(1 shl 20).toString(Charsets.UTF_8)
+        if (!p.waitFor(10, TimeUnit.SECONDS)) {
+            p.destroyForcibly()
+            null
+        } else if (p.exitValue() != 0) {
+            lastError = out.filter { it in ' '..'~' }.trim().take(200)
+            null
+        } else if (capture) out else ""
+    } catch (e: Exception) {
+        lastError = e.javaClass.simpleName
+        null
+    }
+
+    companion object {
+        fun find(): KdeLayout? = DisplayLayouts.systemProgram("kscreen-doctor")?.let { KdeLayout(it) }
+    }
+}
+
+/**
+ * One virtual screen of one sharing, and the promise to give the physical
+ * screens back. Every change runs on one thread of its own.
+ */
+class VirtualScreens private constructor(
+    private val layout: DisplayLayout,
+    private val virtual: DisplayOutput,
+    private val before: List<DisplayOutput>,
+    private val alive: () -> Boolean,
+    private val onEvent: (String) -> Unit,
+    private val onMap: (List<DisplayOutput>, String) -> Unit,
+    private val confirmer: ScreenConfirmer,
+    private val onEnd: () -> Unit
+) {
+    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "wfss-screens").apply { isDaemon = true } }
+    private val physical = before.filter { it.name != virtual.name }
+
+    @Volatile
+    private var closed = false
+
+    @Volatile
+    private var physicalOff = false
+
+    @Volatile
+    private var wantOnly = false
+
+    // Kept by the person in the window; until then the physical screens
+    // come back after CONFIRM_SECONDS, even if the window never showed.
+    @Volatile
+    private var kept = false
+
+    @Volatile
+    private var offSince = 0L
+
+    @Volatile
+    private var watched = false
+
+    @Volatile
+    private var unwatchedSince = 0L
+
+    private var guard: Process? = null
+    private var guardIn: OutputStream? = null
+    private var confirm: (() -> Unit)? = null
+
+    private var wantedX = Int.MIN_VALUE
+    private var wantedY = 0
+
+    /** What the person sees in the events: extend or only, now. */
+    val onlyNow: Boolean get() = physicalOff
+
+    // ----------------------------------------------------------- placing
+
+    private fun place(side: String, rel: Pair<Int, Int>? = null) {
+        val main = mainOf(physical) ?: return
+        // A place chosen on the map before Start: relative to the main screen, used when it still fits.
+        if (rel != null) {
+            val x = main.x + rel.first
+            val y = main.y + rel.second
+            if (fits(x, y)) {
+                placeAt(x, y, "where it was chosen")
+                return
+            }
+            onEvent("virtual screen: the place chosen on the map does not fit these screens: $side instead")
+        }
+        val vw = virtual.width.coerceAtLeast(1)
+        val vh = virtual.height.coerceAtLeast(1)
+        val vx: Int
+        val vy: Int
+        when (side) {
+            "left" -> { vx = main.x - vw; vy = main.y }
+            "above" -> { vx = main.x; vy = main.y - vh }
+            "below" -> { vx = main.x; vy = main.y + main.height }
+            else -> { vx = main.x + main.width; vy = main.y }
+        }
+        placeAt(vx, vy, "$side of ${main.name.ifEmpty { "the main screen" }}")
+    }
+
+    /** The virtual screen at x, y (logical pixels of the desktop), checked and tried again. */
+    private fun placeAt(x: Int, y: Int, what: String) {
+        val enabled = physical.filter { it.enabled }
+        if (enabled.isEmpty()) return
+        // Kept in the frame of the physical screens as they were: used again when they come back.
+        wantedX = x
+        wantedY = y
+        // With the physical screens off there is nothing to be next to.
+        if (physicalOff) {
+            onEvent("virtual screen: the place is used when the screens of this PC come back")
+            return
+        }
+        var vx = x
+        var vy = y
+        var dx = 0
+        var dy = 0
+        // No negative places: everything moves so that the top left is 0,0.
+        val minX = minOf(vx, enabled.minOf { it.x })
+        val minY = minOf(vy, enabled.minOf { it.y })
+        if (minX < 0) dx = -minX
+        if (minY < 0) dy = -minY
+        vx += dx
+        vy += dy
+        val target = enabled.map { it.copy(x = it.x + dx, y = it.y + dy) } + virtual.copy(enabled = true, x = vx, y = vy, priority = 0)
+        val anchor = enabled[0]
+        val ax = anchor.x + dx
+        val ay = anchor.y + dy
+        // The desktop may still be setting up the new screen and put it
+        // back where it wanted: read it again, and try again up to 4 times.
+        for (attempt in 1..4) {
+            if (closed) return
+            val applied = layout.apply(target)
+            Thread.sleep(400L * attempt)
+            val now = layout.outputs()
+            val v = now?.firstOrNull { it.name == virtual.name }
+            val m = now?.firstOrNull { it.name == anchor.name }
+            // The desktop may shift everything: what counts is the place next to the anchor.
+            if (applied && v != null && m != null && v.x - m.x == vx - ax && v.y - m.y == vy - ay) {
+                onEvent("virtual screen: placed $what")
+                publish(now)
+                return
+            }
+            if (attempt == 4) {
+                onEvent("virtual screen: not placed $what" + (if (!applied) ": ${layout.lastError.ifEmpty { "kscreen-doctor failed" }}" else ": the desktop moved it to ${v?.x},${v?.y}, asked $vx,$vy"))
+                now?.let { publish(it) }
+            }
+        }
+    }
+
+    /** The map for the interface, in the frame of the physical screens as they were. */
+    private fun publish(now: List<DisplayOutput>) {
+        val ref = physical.filter { it.enabled }.firstNotNullOfOrNull { p -> now.firstOrNull { it.name == p.name }?.let { p to it } }
+        val ox = ref?.let { it.second.x - it.first.x } ?: 0
+        val oy = ref?.let { it.second.y - it.first.y } ?: 0
+        runCatching { onMap(now.filter { it.enabled }.map { it.copy(x = it.x - ox, y = it.y - oy) }, virtual.name) }
+    }
+
+    // ------------------------------------------------------------- guard
+
+    private fun startGuard(): Boolean {
+        val bash = DisplayLayouts.systemProgram("bash") ?: return false
+        val restore = layout.command(physical)
+        if (restore.isEmpty()) return false
+        // $0 is a name for ps; "$@" the restoring command, run as it is.
+        val script = "trap '' INT HUP TERM QUIT PIPE\n" +
+            "while IFS= read -r -t $GUARD_SILENCE_S line; do\n" +
+            "  [ \"\$line\" = done ] && exit 0\n" +
+            "done\n" +
+            "exec \"\$@\"\n"
+        return try {
+            val p = ProcessBuilder(listOf(bash.path, "--norc", "--noprofile", "-c", script, "wfss-screen-guard") + restore)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+            guard = p
+            guardIn = p.outputStream
+            Thread({
+                while (!closed && p.isAlive) {
+                    if (!beat("ok")) break
+                    try {
+                        Thread.sleep(GUARD_BEAT_MS)
+                    } catch (e: InterruptedException) {
+                        break
+                    }
+                }
+            }, "wfss-screen-guard").apply { isDaemon = true }.start()
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun beat(line: String): Boolean = try {
+        synchronized(this) {
+            guardIn?.let {
+                it.write((line + "\n").toByteArray())
+                it.flush()
+            } != null
+        }
+    } catch (e: Exception) {
+        false
+    }
+
+    /** With done false the guard is let go without "done": it restores by itself. */
+    private fun stopGuard(done: Boolean) {
+        if (done) beat("done")
+        synchronized(this) {
+            runCatching { guardIn?.close() }
+            guardIn = null
+        }
+        guard?.let { runCatching { it.waitFor(2, TimeUnit.SECONDS) } }
+        guard = null
+    }
+
+    // -------------------------------------------------------- only mode
+
+    private fun turnPhysicalOff() {
+        if (closed || physicalOff || !wantOnly) return
+        val now = layout.outputs()
+        val v = now?.firstOrNull { it.name == virtual.name }
+        when {
+            !alive() -> return
+            !watched -> {
+                onEvent("only this screen: waiting until someone watches the virtual screen")
+                return
+            }
+            // kscreen-doctor may report the virtual screen of the portal as
+            // not enabled while it is shown: present and its session alive is
+            // what counts (alive() is checked above).
+            v == null -> {
+                onEvent("only this screen: refused, the virtual screen is not among the screens")
+                return
+            }
+            guard?.isAlive != true -> {
+                onEvent("only this screen: refused, the guard that brings the screens back is not running")
+                return
+            }
+        }
+        physicalOff = true
+        kept = false
+        offSince = System.currentTimeMillis()
+        if (!layout.apply(physical.filter { it.enabled }.map { it.copy(enabled = false) })) {
+            bringBack("the desktop refused the change", end = true)
+            return
+        }
+        // Read again: at least the virtual screen must be on.
+        val after = layout.outputs()
+        if (after == null || after.none { it.name == virtual.name } || !alive()) {
+            bringBack("no screen would have been left on", end = true)
+            return
+        }
+        onEvent("only this screen: the physical screens are off; keep it within $CONFIRM_SECONDS s or they come back")
+        confirm = confirmer(CONFIRM_SECONDS, {
+            worker.execute {
+                if (physicalOff) {
+                    kept = true
+                    onEvent("only this screen: kept")
+                }
+            }
+        }, {
+            worker.execute {
+                wantOnly = false
+                bringBack("asked, or no answer", end = true)
+            }
+        })
+    }
+
+    /**
+     * The physical screens back. With end, Only WFSS failed or was refused:
+     * the sharing ends, so the viewers do not become a screen next to them.
+     */
+    private fun bringBack(why: String, end: Boolean = false) {
+        confirm?.invoke()
+        confirm = null
+        if (!physicalOff) return
+        val ok = layout.apply(physical)
+        physicalOff = false
+        if (ok && !closed && wantedX != Int.MIN_VALUE) placeAt(wantedX, wantedY, "where it was")
+        onEvent("only this screen: the physical screens are back ($why)" + if (ok) "" else "; the change failed, the guard tries again when sharing stops")
+        if (end && !closed) {
+            onEvent("only this screen: the sharing ends")
+            Thread(onEnd, "wfss-screens-end").apply { isDaemon = true }.start()
+        }
+    }
+
+    private fun watch() {
+        while (!closed) {
+            try {
+                Thread.sleep(WATCH_MS)
+            } catch (e: InterruptedException) {
+                return
+            }
+            if (closed) return
+            worker.execute {
+                if (closed) return@execute
+                if (!alive()) {
+                    bringBack("the virtual screen ended", end = true)
+                    return@execute
+                }
+                if (physicalOff) {
+                    if (guard?.isAlive != true) bringBack("the guard stopped", end = true)
+                    else if (!kept && System.currentTimeMillis() - offSince > (CONFIRM_SECONDS + 1) * 1_000L) {
+                        wantOnly = false
+                        bringBack("no answer", end = true)
+                    }
+                    else if (!watched && System.currentTimeMillis() - unwatchedSince > VIEWER_GRACE_MS) bringBack("nobody is watching", end = true)
+                    else if (layout.outputs()?.none { it.name == virtual.name } != false) bringBack("the virtual screen is gone", end = true)
+                } else if (wantOnly && watched) {
+                    turnPhysicalOff()
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ public
+
+    /** extend (false) or only (true): one click, no new sharing needed. */
+    fun setOnly(on: Boolean) = worker.execute {
+        wantOnly = on
+        if (on) turnPhysicalOff() else bringBack("extend asked")
+    }
+
+    /** Touches a screen of this PC on one side and covers none. */
+    private fun fits(x: Int, y: Int): Boolean {
+        val w = virtual.width
+        val h = virtual.height
+        val on = physical.filter { it.enabled }
+        val overlaps = on.any { x < it.x + it.width && it.x < x + w && y < it.y + it.height && it.y < y + h }
+        val touches = on.any {
+            ((x + w == it.x || it.x + it.width == x) && y < it.y + it.height && it.y < y + h) ||
+                ((y + h == it.y || it.y + it.height == y) && x < it.x + it.width && it.x < x + w)
+        }
+        return !overlaps && touches
+    }
+
+    /** Next to the main screen, while sharing. */
+    fun setSide(side: String) = worker.execute { if (!closed) place(side) }
+
+    /**
+     * Anywhere, while sharing: x, y in the frame of the screens of this PC
+     * as the last map gave them. Snapped by the interface, checked here:
+     * it must touch a physical screen and overlap none.
+     */
+    fun moveTo(x: Int, y: Int) = worker.execute {
+        if (closed) return@execute
+        if (!fits(x, y)) onEvent("virtual screen: that place is refused (it must touch a screen of this PC and cover none)")
+        else placeAt(x, y, "at $x,$y")
+    }
+
+    /** Whether at least one admitted viewer is watching now. */
+    fun setWatched(now: Boolean) {
+        if (watched && !now) unwatchedSince = System.currentTimeMillis()
+        watched = now
+    }
+
+    /** Gives everything back. Called before the portal session closes. */
+    fun close() {
+        if (closed) return
+        val done = java.util.concurrent.CountDownLatch(1)
+        worker.execute {
+            wantedX = Int.MIN_VALUE
+            bringBack("sharing stopped")
+            // The places of the physical screens too (left and above move them).
+            val ok = layout.apply(physical)
+            closed = true
+            stopGuard(done = ok)
+            done.countDown()
+        }
+        if (!done.await(15, TimeUnit.SECONDS)) {
+            // The worker is stuck: the guard is told nothing and acts on its own.
+            closed = true
+        }
+        worker.shutdown()
+    }
+
+    companion object {
+        const val CONFIRM_SECONDS = 15
+        private const val GUARD_SILENCE_S = 6
+        private const val GUARD_BEAT_MS = 1_500L
+        private const val WATCH_MS = 1_000L
+        private const val VIEWER_GRACE_MS = 3_000L
+
+        /** The outputs before the portal is asked, to find the new one after. */
+        fun snapshot(layout: DisplayLayout): List<DisplayOutput>? = layout.outputs()
+
+        /**
+         * Finds the one new output made by the portal, places it and starts
+         * the guard. Null (and nothing changed) when it is not exactly one.
+         */
+        fun attach(
+            layout: DisplayLayout,
+            before: List<DisplayOutput>,
+            side: String,
+            rel: Pair<Int, Int>?,
+            logicalW: Int,
+            logicalH: Int,
+            alive: () -> Boolean,
+            onEvent: (String) -> Unit,
+            onMap: (List<DisplayOutput>, String) -> Unit,
+            confirmer: ScreenConfirmer,
+            onEnd: () -> Unit
+        ): VirtualScreens? {
+            val known = before.map { it.name }.toSet()
+            var found: List<DisplayOutput> = emptyList()
+            var now: List<DisplayOutput>? = null
+            val deadline = System.currentTimeMillis() + 10_000L
+            while (System.currentTimeMillis() < deadline) {
+                now = layout.outputs()
+                found = now?.filter { it.name !in known } ?: emptyList()
+                // More than one new: the one the desktop calls virtual, else the one of the size of the portal.
+                if (found.size > 1) found = found.filter { it.name.startsWith("Virtual", ignoreCase = true) }.ifEmpty { found }
+                if (found.size > 1) found = found.filter { it.width == logicalW && it.height == logicalH }.ifEmpty { found }
+                if (found.isNotEmpty()) break
+                Thread.sleep(250)
+            }
+            if (found.size != 1 || now == null) {
+                onEvent(
+                    "virtual screen: the new screen could not be told apart (" +
+                        (if (now == null) "the screens could not be read" else "${found.size} new among " + now.joinToString { it.name }) +
+                        "): left where the desktop put it, only this screen not available"
+                )
+                return null
+            }
+            onEvent("virtual screen: found ${found[0].name} ${found[0].width}x${found[0].height}")
+            var v = found[0]
+            if (v.width <= 0 || v.height <= 0) v = v.copy(width = logicalW, height = logicalH)
+            val made = VirtualScreens(layout, v, now.filter { it.name != v.name }, alive, onEvent, onMap, confirmer, onEnd)
+            if (!made.startGuard()) onEvent("virtual screen: no guard process (bash not found): only this screen is not available")
+            made.worker.execute { made.place(side, rel) }
+            Thread({ made.watch() }, "wfss-screens-watch").apply { isDaemon = true }.start()
+            return made
+        }
+    }
+}
+
+/**
+ * Asks to keep Only WFSS: seconds, keep, back; returns what closes the
+ * question. The time limit does not depend on it (VirtualScreens.watch).
+ */
+typealias ScreenConfirmer = (Int, () -> Unit, () -> Unit) -> (() -> Unit)
+
+/** Just enough JSON for kscreen-doctor -j: objects, arrays, strings, numbers, true, false, null. */
+internal class MiniJson(private val s: String) {
+    private var i = 0
+    private var depth = 0
+
+    fun value(): Any? {
+        space()
+        if (i >= s.length) throw IllegalArgumentException("end")
+        return when (s[i]) {
+            '{' -> obj()
+            '[' -> arr()
+            '"' -> str()
+            't' -> word("true", true)
+            'f' -> word("false", false)
+            'n' -> word("null", null)
+            else -> num()
+        }
+    }
+
+    private fun space() {
+        while (i < s.length && s[i].isWhitespace()) i++
+    }
+
+    private fun enter() {
+        if (++depth > 32) throw IllegalArgumentException("too deep")
+    }
+
+    private fun obj(): Map<String, Any?> {
+        enter()
+        i++
+        val m = LinkedHashMap<String, Any?>()
+        space()
+        if (s.getOrNull(i) == '}') { i++; depth--; return m }
+        while (true) {
+            space()
+            val k = str()
+            space()
+            if (s.getOrNull(i++) != ':') throw IllegalArgumentException(":")
+            m[k] = value()
+            space()
+            when (s.getOrNull(i++)) {
+                ',' -> continue
+                '}' -> { depth--; return m }
+                else -> throw IllegalArgumentException("}")
+            }
+        }
+    }
+
+    private fun arr(): List<Any?> {
+        enter()
+        i++
+        val l = ArrayList<Any?>()
+        space()
+        if (s.getOrNull(i) == ']') { i++; depth--; return l }
+        while (true) {
+            l += value()
+            space()
+            when (s.getOrNull(i++)) {
+                ',' -> continue
+                ']' -> { depth--; return l }
+                else -> throw IllegalArgumentException("]")
+            }
+        }
+    }
+
+    private fun str(): String {
+        if (s.getOrNull(i) != '"') throw IllegalArgumentException("\"")
+        i++
+        val b = StringBuilder()
+        while (i < s.length) {
+            val c = s[i++]
+            when (c) {
+                '"' -> return b.toString()
+                '\\' -> {
+                    val e = s.getOrNull(i++) ?: break
+                    when (e) {
+                        'n' -> b.append('\n')
+                        't' -> b.append('\t')
+                        'r' -> b.append('\r')
+                        'b' -> b.append('\b')
+                        'f' -> b.append('\u000c')
+                        'u' -> {
+                            if (i + 4 > s.length) throw IllegalArgumentException("u")
+                            b.append(s.substring(i, i + 4).toInt(16).toChar())
+                            i += 4
+                        }
+                        else -> b.append(e)
+                    }
+                }
+                else -> b.append(c)
+            }
+        }
+        throw IllegalArgumentException("string")
+    }
+
+    private fun num(): Double {
+        val start = i
+        while (i < s.length && (s[i].isDigit() || s[i] in "+-.eE")) i++
+        return s.substring(start, i).toDouble()
+    }
+
+    private fun word(w: String, v: Any?): Any? {
+        if (!s.startsWith(w, i)) throw IllegalArgumentException(w)
+        i += w.length
+        return v
+    }
+}

@@ -82,6 +82,8 @@ line differs), and so is `native/wfss-host`.
 | `AudioEngine.kt` | - | JNI side of the native audio engine: start, read, stop; on Linux also a named source and creating a null sink |
 | `AudioCable.kt` | `WfssAudioCapture` (CableAudioSource), `VirtualCable` | one output device chosen from a list (a virtual cable, usually) instead of the whole output; the native engine on Linux (a sink's monitor) and Windows (WASAPI loopback of that device), ffmpeg on macOS |
 | `InputInjector.kt` | `InputBackend` (RobotBackend, PortalBackend), `ScreenLock` | applies what the host decided (evdev codes, MOUSE_ABS, discrete scroll), releases stuck keys; reads the lock of the screen |
+| `../ui/ScreenMap.kt` | - | the map of the screens on the Share page: drag and snap of the virtual screen |
+| `VirtualScreens.kt` | `DisplayLayout` (KdeLayout), `VirtualScreens`, `ScreenConfirmer` (the question is drawn by ui/DesktopUI) | Extend and Only WFSS on Linux: the virtual screen of the portal, its place, the physical screens off and always back (guard process, timeout, watchdog) |
 | `KeyVault.kt` | `DesktopArchive`, `NativeVault` | the directory of the archive and K_arch: the Secret Service on Linux, the Keychain on macOS, DPAPI on Windows |
 
 Native code in `src/main/native`:
@@ -98,6 +100,13 @@ stack protector, `_FORTIFY_SOURCE`, format checks, stack-clash and
 control-flow protection where the compiler has them, full RELRO, no
 executable stack, ASLR on Windows, and only the JNI functions exported.
 No native code calls `system()`, `popen()` or a shell.
+The Kotlin side runs two programs of the system, only for virtual screens
+and only from `/usr/bin`, `/bin`, `/usr/local/bin` or
+`/run/current-system/sw/bin`, never through PATH: `kscreen-doctor`, with arguments made of numbers and of names of screens
+that are only letters, digits, `-` and `_` (any other name: nothing is
+changed), and `bash` with a fixed script (the guard of Only WFSS), which
+receives the same `kscreen-doctor` command as arguments, never as text of
+the script.
 
 ### app/
 

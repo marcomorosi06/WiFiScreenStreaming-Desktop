@@ -29,6 +29,11 @@ This application allows you to send your PC's screen to any device on the same l
 - **Modern Interface**
   A Material You interface built with Jetpack Compose for Desktop.
 
+- **Virtual screens (Linux, KDE Plasma)**
+  The viewers can be a new screen next to yours (Extend), or the only
+  screen (Only WFSS, your screens come back by themselves). No control in
+  these modes.
+
 ---
 
 # 🖥️ Platform Support

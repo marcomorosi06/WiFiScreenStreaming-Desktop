@@ -85,6 +85,12 @@ data class Options(
     /** Control may be asked on this desktop: conditions 3 and 4 of section 31.1, which no desktop has proved yet (section 38). */
     val input: Boolean = false,
     val maxViewers: Int = 4,
+    /** Linux: SCREEN_MIRROR, SCREEN_EXTEND or SCREEN_ONLY (platform/VirtualScreens). Never saved as only. */
+    val screenMode: String = SCREEN_MIRROR,
+    /** Where the virtual screen goes, next to the main one: one of SCREEN_SIDES. */
+    val screenSide: String = "right",
+    /** A place chosen on the map: "dx,dy" from the top left of the main screen; empty: screenSide. */
+    val screenPlace: String = "",
     val multicast: Boolean = false,
     val dscp: Boolean = true,
     val superBlocked: Boolean = false,
@@ -174,6 +180,8 @@ fun parse(args: Array<String>, base: Options = Options()): Options {
                 o = o.copy(audioCapture = CAPTURE_CABLE, audioCable = name)
             }
             "--input" -> o = o.copy(input = true)
+            "--screen" -> o = o.copy(screenMode = next(a).takeIf { it in SCREEN_MODES } ?: error("--screen is mirror, extend or only"))
+            "--screen-side" -> o = o.copy(screenSide = next(a).takeIf { it in SCREEN_SIDES } ?: error("--screen-side is left, right, above or below"))
             "--no-input" -> o = o.copy(input = false)
             "--no-receive-audio" -> o = o.copy(rxAudio = false)
             "--control" -> o = o.copy(rxControl = true)
@@ -240,6 +248,10 @@ fun usage() {
 
         who may do what (per paired device: Devices page)
           --input               control may be asked on this desktop (not proved, section 38)
+          --screen <mode>       Linux, KDE Plasma: mirror (default), extend (a new virtual
+                                screen for the viewers) or only (the virtual screen alone,
+                                the screens of this PC off, back by themselves); no control
+          --screen-side <side>  where the virtual screen goes: left, right, above, below
           --no-input            never                                 (default)
 
         sound (Opus inside WFSS, encrypted like the picture)
@@ -443,6 +455,10 @@ object Config {
             audioCable = text("audioCable", d.audioCable).trim().takeIf { VirtualCable.plausible(it) } ?: d.audioCable,
             input = bool("input", d.input),
             maxViewers = int("maxViewers", d.maxViewers).coerceIn(1, 16),
+            // Only is never where a start begins from the saved settings.
+            screenMode = choice("screenMode", d.screenMode, SCREEN_MODES).let { if (it == SCREEN_ONLY) SCREEN_EXTEND else it },
+            screenSide = choice("screenSide", d.screenSide, SCREEN_SIDES),
+            screenPlace = text("screenPlace", d.screenPlace).takeIf { parsePlace(it) != null } ?: "",
             multicast = bool("multicast", d.multicast),
             dscp = bool("dscp", d.dscp),
             superBlocked = bool("superBlocked", d.superBlocked),
@@ -466,7 +482,9 @@ object Config {
             "listenOn" to o.listenOn,
             "audioInternal" to o.audioInternal, "audioMuteLocal" to o.audioMuteLocal,
             "audioCapture" to o.audioCapture, "audioCable" to o.audioCable,
-            "input" to o.input, "maxViewers" to o.maxViewers, "multicast" to o.multicast, "dscp" to o.dscp,
+            "input" to o.input, "maxViewers" to o.maxViewers,
+            "screenMode" to (if (o.screenMode == SCREEN_ONLY) SCREEN_EXTEND else o.screenMode), "screenSide" to o.screenSide, "screenPlace" to o.screenPlace,
+            "multicast" to o.multicast, "dscp" to o.dscp,
             "superBlocked" to o.superBlocked,
             "rxAudio" to o.rxAudio, "rxControl" to o.rxControl, "rxSoundDelay" to o.rxSoundDelay,
             "theme" to o.theme, "accent" to o.accent, "closeToTray" to o.closeToTray, "startMinimized" to o.startMinimized, "titleBar" to o.titleBar

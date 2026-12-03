@@ -193,11 +193,11 @@ static guint32 portal_version(Portal *p, const char *iface) {
     return version;
 }
 
-static guint32 cursor_modes(Portal *p) {
+static guint32 screencast_property(Portal *p, const char *name) {
     GError *error = NULL;
     GVariant *value = g_dbus_connection_call_sync(
         p->bus, PORTAL_NAME, PORTAL_PATH, "org.freedesktop.DBus.Properties", "Get",
-        g_variant_new("(ss)", SCREENCAST, "AvailableCursorModes"), G_VARIANT_TYPE("(v)"),
+        g_variant_new("(ss)", SCREENCAST, name), G_VARIANT_TYPE("(v)"),
         G_DBUS_CALL_FLAGS_NONE, 5000, NULL, &error);
     if (value == NULL) {
         g_clear_error(&error);
@@ -210,6 +210,14 @@ static guint32 cursor_modes(Portal *p) {
     g_variant_unref(value);
     return modes;
 }
+
+static guint32 cursor_modes(Portal *p) {
+    return screencast_property(p, "AvailableCursorModes");
+}
+
+/* Source types of the ScreenCast portal: 1 monitor, 2 window, 4 virtual. */
+#define SOURCE_MONITOR 1u
+#define SOURCE_VIRTUAL 4u
 
 static char *new_token(void) {
     static volatile int counter = 0;
@@ -400,7 +408,14 @@ static void identify_end(void) {
     pthread_mutex_unlock(&identify_lock);
 }
 
-static Portal *portal_open(int with_input, const char *restore, int generation, unsigned persist) {
+/*
+ * virtual_output: ask the desktop for a new, virtual screen instead of an
+ * existing monitor (source type 4). Never with input, never persisted, no
+ * restore token: the virtual screen exists only while this session lives,
+ * and the desktop removes it when the session closes, even if this
+ * process dies.
+ */
+static Portal *portal_open(int with_input, const char *restore, int generation, unsigned persist, int virtual_output) {
     int identifying = 0;
     if (cancelled(generation)) {
         set_error("cancelled");
@@ -461,6 +476,18 @@ static Portal *portal_open(int with_input, const char *restore, int generation, 
     if (with_input && remote_version == 0) {
         set_error("this desktop has no RemoteDesktop portal: mouse and keyboard cannot be given");
         goto fail;
+    }
+    if (virtual_output) {
+        if (with_input) {
+            set_error("a virtual screen is never shared with control");
+            goto fail;
+        }
+        if (cast_version < 4 || (screencast_property(p, "AvailableSourceTypes") & SOURCE_VIRTUAL) == 0) {
+            set_error("this desktop cannot make a virtual screen through its portal");
+            goto fail;
+        }
+        restore = NULL;
+        persist = 0;
     }
     p->remote = with_input;
 
@@ -528,7 +555,8 @@ static Portal *portal_open(int with_input, const char *restore, int generation, 
         GVariantBuilder options;
         g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
         add_token_options(&options, token);
-        g_variant_builder_add(&options, "{sv}", "types", g_variant_new_uint32(1));
+        g_variant_builder_add(&options, "{sv}", "types",
+                              g_variant_new_uint32(virtual_output ? SOURCE_VIRTUAL : SOURCE_MONITOR));
         g_variant_builder_add(&options, "{sv}", "multiple", g_variant_new_boolean(FALSE));
         if (cast_version >= 2 && (cursor_modes(p) & 2) != 0) {
             g_variant_builder_add(&options, "{sv}", "cursor_mode", g_variant_new_uint32(2));
@@ -926,12 +954,19 @@ JNIEXPORT jlong JNICALL Java_WaylandNative_nativeOpen(JNIEnv *env, jclass type, 
     set_error("");
     /* persist_mode: 1 for the screen of a sharing (this run only), 0 for the
      * RemoteDesktop session of a grant of control (WFSS section 31.1). */
-    Portal *p = portal_open(with_input == JNI_TRUE, copy, generation, persist == 0 ? 0u : 1u);
+    Portal *p = portal_open(with_input == JNI_TRUE, copy, generation, persist == 0 ? 0u : 1u, 0);
     if (copy != NULL) {
         explicit_bzero(copy, strlen(copy));
         free(copy);
     }
     return (jlong) (intptr_t) p;
+}
+
+/* A new virtual screen of the desktop, shared without control (see portal_open). */
+JNIEXPORT jlong JNICALL Java_WaylandNative_nativeOpenVirtual(JNIEnv *env, jclass type, jint generation) {
+    (void) env; (void) type;
+    set_error("");
+    return (jlong) (intptr_t) portal_open(0, NULL, generation, 0u, 1);
 }
 
 JNIEXPORT jstring JNICALL Java_WaylandNative_nativeLastError(JNIEnv *env, jclass type) {

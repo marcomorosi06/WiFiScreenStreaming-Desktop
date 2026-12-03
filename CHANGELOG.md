@@ -83,7 +83,71 @@ All notable changes to WiFi Screen Streaming (Desktop).
   shipped (Maven, OSGi, SLF4J, JOGL, JavaFX, libGDX, Android, CPython).
   Before, ProGuard stopped on 930 unresolved references.
 
+### Virtual screens (Linux, KDE Plasma)
+
+- Share > This PC > Screen for the viewers: Mirror (as before), Extend (a
+  new virtual screen, made by the ScreenCast portal as source type 4,
+  placed left, right, above or below the main screen), Only WFSS (the same
+  virtual screen, with the screens of this PC turned off). One click
+  switches between Extend and Only WFSS without a new sharing; to or from
+  Mirror the sharing starts again. Command line: `--screen
+  mirror|extend|only`, `--screen-side left|right|above|below`.
+- Never without a screen: the screens of this PC are turned off only while
+  the virtual screen is on, someone is watching it and a guard process
+  runs; a window asks to keep it and they come back after 15 s without an
+  answer (also when no window can be shown); they come back after 3 s
+  with nobody watching, when the virtual screen or its portal session
+  ends, on Stop and on exit. The guard (bash, ignores SIGINT, SIGHUP,
+  SIGTERM, SIGQUIT) brings them back when this program dies or is silent
+  for 6 s. Only WFSS is never saved as the mode to start with. After a
+  forced restart the virtual screen no longer exists and the desktop uses
+  its configuration for the physical screens alone.
+- Control is never offered with a virtual screen (Extend, Only WFSS).
+- The place can change while sharing: the side (left, right, above, below)
+  at once, or by dragging the WFSS screen on a map of the screens (Share >
+  This PC), as in the display settings (big numbers, Apply and Cancel); on drop it snaps to the nearest
+  side of a screen of this PC, touching it and covering none, and it is
+  checked again before it is set. With the screens of this PC off the place
+  is kept for when they come back.
+- Only WFSS: the virtual screen of the portal is taken as on when it is
+  among the screens and its portal session is alive; kscreen-doctor
+  reports it as not enabled, so Only WFSS was always refused ("the virtual
+  screen is not on").
+- Only WFSS: when the screens of this PC come back for any reason other
+  than choosing Extend (no answer, Back, nobody watching, the virtual screen
+  gone, a refused change), the sharing ends: the viewers never turn into a
+  screen next to this one by surprise. The question is a dialog of the app
+  (Material 3, the seconds left), no longer a Swing window; the 15 s limit
+  still does not depend on it. The side and the map are shown in Extend only.
+- The map is there before Start too: the screens of this PC (read with
+  `kscreen-doctor`) and the WFSS screen where it will go, the size of the
+  main screen until the desktop gives its own. A place applied on the map is
+  kept (`screenPlace`, relative to the main screen) and used at Start when
+  it still fits, otherwise the side; choosing a side forgets it.
+- Placing is read back and tried again up to 4 times (the desktop may still
+  be setting up the new screen); a failure says what kscreen-doctor said or
+  where the desktop put it. `kscreen-doctor -j` is read without its stderr
+  (the warnings of Qt broke the JSON), sizes come from the current mode, and
+  the new screen is told apart among several by its name (Virtual...) or the
+  size of the portal, within 10 s; the events say which one was found, or
+  which screens were seen. Screens are named by their name, not by the
+  number of `kscreen-doctor`: that number changes from one run to the next
+  when a screen is added, so the physical screen was taken for the new one
+  (seen as "found 2:HDMI-A-1"), the virtual screen was never placed and the
+  guard would have named the wrong screens. Before, a screen that was not found was left
+  where the desktop put it (right) and Only WFSS never turned anything off.
+- The layout goes through `DisplayLayout`, one per desktop: KDE Plasma
+  (`kscreen-doctor`, from a system directory only, outputs named by name)
+  for now; GNOME and wlroots can be added behind the same interface. Other
+  desktops fall back to Mirror and say so.
+- Native: `nativeOpenVirtual` in `wfss_wayland.c` (no input, persist mode
+  0, no restore token; refused when the portal has no source type 4).
+
 ### Licences and dependencies
+
+- Virtual screens: `kscreen-doctor` (libkscreen, GPL-2.0-or-later) and
+  `bash` (GPL-3.0-or-later) are run as separate programs of the system,
+  not linked and not shipped (THIRD_PARTY_NOTICES, "Used from the system").
 
 - Added: the WFSS protocol library (MIT), WFAS v3 and its primitives
   (HACL*, KaRaMeL, libcrux, fiat-crypto: MIT, Apache-2.0, BSD-1-Clause),

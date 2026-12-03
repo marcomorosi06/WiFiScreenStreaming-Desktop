@@ -92,3 +92,14 @@ graphical sessions of the same user at once, the one logind gives as
 Condition 3 (the whole desktop shared) is taken as true when the person
 turned control on: the portal of some desktops lets the person share one
 window only, and this program does not check it.
+
+## 8. Virtual screens (outside the specification)
+
+Not a change of the protocol: for WFSS the picture is still one screen of
+T, sent as usual. On Linux with KDE Plasma this program can share a new
+virtual screen made by the ScreenCast portal (source type 4) instead of a
+monitor (Extend), and can turn the physical screens off while someone
+watches it (Only WFSS). The specification says nothing of either. Control
+is never offered with a virtual screen, so conditions 3 to 9 of section
+31.1 are not at stake. The safeguards that keep a screen on are in
+`platform/VirtualScreens.kt` and in the CHANGELOG.

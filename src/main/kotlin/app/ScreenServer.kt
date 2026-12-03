@@ -36,7 +36,13 @@ class ScreenServer(
     private val host: WfssHost,
     private val onEvent: (String) -> Unit,
     private val onStats: (Stats?) -> Unit,
-    private val onControlled: (Boolean) -> Unit
+    private val onControlled: (Boolean) -> Unit,
+    /** The screens of the desktop and the name of the virtual one, after every change of place; empty when none. */
+    private val onScreens: (List<DisplayOutput>, String) -> Unit = { _, _ -> },
+    /** The question of Only WFSS; null (no window): no is the answer. */
+    private val onScreenConfirm: ScreenConfirmer? = null,
+    /** Only WFSS failed: the sharing must end. Null: it is stopped here. */
+    private val onScreenEnd: (() -> Unit)? = null
 ) {
 
     @Volatile
@@ -71,6 +77,15 @@ class ScreenServer(
     private var audio: AudioPump? = null
     private var grant: Grant? = null
 
+    // Extend or only (platform/VirtualScreens): the virtual screen of this
+    // sharing, and the mode in force (mirror when it could not be made).
+    @Volatile
+    private var screens: VirtualScreens? = null
+
+    @Volatile
+    var screenMode = SCREEN_MIRROR
+        private set
+
     /** One grant of control: its window of the system and its injector. */
     private class Grant(val viewer: Long, val session: WaylandSession?, val injector: InputInjector)
 
@@ -85,7 +100,10 @@ class ScreenServer(
         if (!opt.video) onEvent("no picture: the picture is turned off in the settings (Settings > Picture > Send the picture, or --no-video)")
         val video = opt.video && prepareVideo()
         val audioOk = opt.audioInternal
-        val wanted = opt.input && video && controlPossible()
+        // Never control with a virtual screen (extend, only): the receivers
+        // are screens of this PC there, not a way to drive it.
+        if (opt.input && video && screenMode != SCREEN_MIRROR) onEvent("control is not offered with a virtual screen")
+        val wanted = opt.input && video && controlPossible() && screenMode == SCREEN_MIRROR
         // Condition 4 of section 31.1: control only where the lock of the
         // screen can be read, and every grant ends when it locks.
         val lockKnown = wanted && ScreenLock.state() >= 0
@@ -147,10 +165,12 @@ class ScreenServer(
             onEvent("capture: ${LinuxDesktop.describe()}")
             // The screen only, for this sharing: control has a session of its
             // own, made for each grant after the yes (section 31.3).
-            val portal = WaylandSession.open(false, onEvent) { isRunning } ?: run {
-                onEvent("no picture: the screen was not shared. Stop and Start to ask again.")
-                return false
-            }
+            val portal = (if (opt.screenMode != SCREEN_MIRROR) openVirtual() else null)
+                ?: WaylandSession.open(false, onEvent) { isRunning }
+                ?: run {
+                    onEvent("no picture: the screen was not shared. Stop and Start to ask again.")
+                    return false
+                }
             synchronized(lock) { wayland = portal }
         }
         val name = Encoders.find(opt, false, onEvent) ?: run {
@@ -165,6 +185,61 @@ class ScreenServer(
         made.start(sink)
         made.setPaused(true)
         return nativeW > 0 && nativeH > 0
+    }
+
+    /**
+     * A new virtual screen (extend, only), or null to share a monitor as
+     * usual. Nothing of the layout of this PC changes when it fails.
+     */
+    private fun openVirtual(): WaylandSession? {
+        val layout = DisplayLayouts.find() ?: run {
+            onEvent("virtual screen: not available on this desktop yet (KDE Plasma only): mirroring instead")
+            return null
+        }
+        val before = VirtualScreens.snapshot(layout) ?: run {
+            onEvent("virtual screen: the screens of this PC cannot be read (${layout.label}): mirroring instead")
+            return null
+        }
+        val portal = WaylandSession.openVirtual(onEvent) { isRunning } ?: run {
+            onEvent("virtual screen: the desktop made none: mirroring instead")
+            return null
+        }
+        val size = portal.pointerSpace()
+        val made = VirtualScreens.attach(
+            layout, before, opt.screenSide, parsePlace(opt.screenPlace), size?.first?.toInt() ?: 0, size?.second?.toInt() ?: 0,
+            alive = { isRunning && portal.alive }, onEvent = onEvent, onMap = onScreens,
+            confirmer = onScreenConfirm ?: { _, _, back -> back(); {} },
+            onEnd = onScreenEnd ?: { stop() }
+        )
+        screens = made
+        screenMode = SCREEN_EXTEND
+        if (made == null && opt.screenMode == SCREEN_ONLY) onEvent("only this screen: not available, the virtual screen was not found among the screens (see above): extend only")
+        if (made != null && opt.screenMode == SCREEN_ONLY) {
+            screenMode = SCREEN_ONLY
+            made.setOnly(true)
+        }
+        return portal
+    }
+
+    /** One click between extend and only, while sharing. False when a new sharing is needed. */
+    fun setOnly(on: Boolean): Boolean {
+        val s = screens ?: return false
+        screenMode = if (on) SCREEN_ONLY else SCREEN_EXTEND
+        s.setOnly(on)
+        return true
+    }
+
+    /** The virtual screen next to the main one, while sharing. False with none. */
+    fun setSide(side: String): Boolean = screens?.setSide(side)?.let { true } ?: false
+
+    /** The virtual screen dragged on the map of the Share page. */
+    fun moveVirtual(x: Int, y: Int) {
+        screens?.moveTo(x, y)
+    }
+
+    /** Who is watching: the physical screens stay off only while someone is. */
+    fun onViewers(viewers: List<WfssViewer>) {
+        screens?.setWatched(viewers.any { it.admitted })
     }
 
     private fun openSource(name: String): WfssVideoSource? = try {
@@ -321,6 +396,11 @@ class ScreenServer(
     fun stop() {
         if (!isRunning) return
         isRunning = false
+        // The screens of this PC first, while the virtual one still exists.
+        screens?.let { runCatching { it.close() } }
+        screens = null
+        screenMode = SCREEN_MIRROR
+        onScreens(emptyList(), "")
         host.sharing(false)
         endGrant(-1)
         WaylandSession.cancelPending()

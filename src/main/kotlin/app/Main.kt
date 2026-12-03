@@ -190,7 +190,10 @@ fun runCli(options: Options, pairWindow: Boolean?) {
             is WfssEvent.AudioEncoder -> server.onAudioEncoder(e)
             is WfssEvent.Inject -> server.onInject(e)
             is WfssEvent.Portal -> server.onPortal(e)
-            is WfssEvent.Viewers -> println("watching now: " + e.viewers.joinToString { it.name + if (it.admitted) "" else " (waiting)" }.ifEmpty { "nobody" })
+            is WfssEvent.Viewers -> {
+                server.onViewers(e.viewers)
+                println("watching now: " + e.viewers.joinToString { it.name + if (it.admitted) "" else " (waiting)" }.ifEmpty { "nobody" })
+            }
             is WfssEvent.Alarm -> println("ALARM: the keys of a pair were used elsewhere, or an archive went back in time: pair again")
             is WfssEvent.Notice -> println(e.text)
             is WfssEvent.Fatal -> println("WFSS stopped: ${e.text}")
