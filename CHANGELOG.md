@@ -265,6 +265,20 @@ All notable changes to WiFi Screen Streaming (Desktop).
   counts as gone, `WaylandSession.lost`), and the screens are read only as
   a backstop every 30 s. The other safeguards are unchanged.
 
+### New screens or nothing
+
+- With New screens chosen on Windows, the sharing never falls back to
+  this screen: when the driver cannot be turned on (the permission of
+  Windows not given, or an error) or the new screen does not come, the
+  sharing ends before anything is sent, and a question says why in plain
+  words (the driver is kept off outside a sharing, so it needs the
+  permission each time), with OK or Use This screen.
+- Turning the driver on or off is judged by what Windows says of the
+  device afterwards, not only by the exit code of pnputil (it ended with
+  1167 in a virtual machine); if the device did not change, pnputil is
+  asked once more by the hardware id of the driver (`Root\MttVDD`,
+  Windows 11 21H2 and later). The instance id is in the event list.
+
 ### The driver is off whenever nobody shares
 
 With the driver installed, a virtual machine started with a mouse that

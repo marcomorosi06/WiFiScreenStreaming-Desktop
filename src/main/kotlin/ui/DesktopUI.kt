@@ -265,6 +265,31 @@ private fun Questions(state: AppState) {
         )
         return
     }
+    // Windows: new screens could not start, and so nothing was shared: why, and what to do.
+    state.driverRefused?.let { saidNo ->
+        Question(
+            title = if (saidNo) "New screens need your permission" else "New screens could not start",
+            lines = if (saidNo) listOf(
+                "The sharing did not start: Windows asked for the permission to turn on the Virtual Display Driver, and it was not given.",
+                "",
+                "The driver is kept off when you are not sharing, so it is never in the way. Turning it on for a sharing, and off after it, needs your permission each time.",
+                "",
+                "Start again and choose Yes, or share This screen instead."
+            ) else listOf(
+                "The sharing did not start: the Virtual Display Driver did not give a new screen. Nothing on this PC was changed.",
+                "",
+                "The event list says what went wrong. You can try again, or share This screen instead."
+            ),
+            no = "OK",
+            yes = "Use This screen",
+            onNo = { state.driverRefused = null },
+            onYes = {
+                state.driverRefused = null
+                state.update(state.options.copy(screenMode = SCREEN_MIRROR))
+            }
+        )
+        return
+    }
     // Windows: the question before installing the Virtual Display Driver (ui/DriverSetup).
     if (DriverTask.asking) {
         DriverConsent(state)

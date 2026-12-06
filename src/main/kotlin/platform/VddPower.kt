@@ -38,6 +38,9 @@ object VddPower {
     /** The name of the task in the Task Scheduler (a folder of its own). */
     const val TASK = "WiFi Screen Streaming\\Virtual Display Driver off at startup"
 
+    /** The hardware id of the driver's device (its INF). */
+    private const val HARDWARE_ID = "Root\\MttVDD"
+
     /** The device of the driver: its instance id, and whether it is on. */
     data class Device(val instance: String, val on: Boolean)
 
@@ -116,15 +119,24 @@ object VddPower {
 
     private fun pnputil(verb: String, instance: String, note: (String) -> Unit): Result {
         val exe = system32("pnputil.exe") ?: return Result.FAILED
-        val r = elevate(exe, "$verb \"$instance\"", "pnputil $verb", note)
-        if (r != Result.DONE) return r
-        // Check what Windows says now, not only the exit code.
         val want = verb == "/enable-device"
-        repeat(20) {
-            if (device()?.on == want) return Result.DONE
-            Thread.sleep(250)
+        // What Windows says after it counts, not only the exit code: pnputil may
+        // end with an error (1167, seen) even when the device did change.
+        fun reached(): Boolean {
+            repeat(20) {
+                if (device()?.on == want) return true
+                Thread.sleep(250)
+            }
+            return false
         }
-        note("pnputil $verb ended, but the driver is still " + if (want) "off" else "on")
+        val r = elevate(exe, "$verb \"$instance\"", "pnputil $verb $instance", note)
+        if (r == Result.SAID_NO) return r
+        if (reached()) return Result.DONE
+        // By the hardware id of the driver instead of its instance (Windows 11 21H2 and later).
+        val again = elevate(exe, "$verb /deviceid \"$HARDWARE_ID\"", "pnputil $verb /deviceid", note)
+        if (again == Result.SAID_NO) return again
+        if (reached()) return Result.DONE
+        note("pnputil $verb: the driver is still " + if (want) "off" else "on")
         return Result.FAILED
     }
 

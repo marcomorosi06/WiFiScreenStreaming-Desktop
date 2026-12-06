@@ -43,6 +43,8 @@ class ScreenServer(
     private val onScreenConfirm: ScreenConfirmer? = null,
     /** Only WFSS failed: the sharing must end. Null: it is stopped here. */
     private val onScreenEnd: (() -> Unit)? = null,
+    /** Windows: the driver could not be turned on (true: the permission was not given); the sharing ends. */
+    private val onDriverRefused: ((Boolean) -> Unit)? = null,
     /** One each: the screens of the desktop and the names of the devices on the virtual ones; empty when none. */
     private val onEachMap: (List<DisplayOutput>, Map<String, String>) -> Unit = { _, _ -> },
     /** One each: where the screen of a new device goes; null (no window): it stays on the chosen side. */
@@ -61,6 +63,10 @@ class ScreenServer(
     private val lock = Any()
     /** The shared screen of the desktop: a portal session (Linux), or a new screen (Linux, Windows); null for a monitor of Windows or macOS. */
     private var wayland: NewScreen? = null
+
+    /** The sharing ends before it starts (new screens asked for, and not possible). */
+    @Volatile
+    private var aborted = false
 
     /** Windows: the driver was turned on for this sharing, and is turned off after it. */
     @Volatile
@@ -125,6 +131,8 @@ class ScreenServer(
         isRunning = true
         if (!opt.video) onEvent("no picture: the picture is turned off in the settings (Settings > Picture > Send the picture, or --no-video)")
         val video = opt.video && prepareVideo()
+        // New screens asked for and not possible: nothing is shared (the stop is on its way).
+        if (aborted || !isRunning) return
         val audioOk = opt.audioInternal
         // Never control with a virtual screen (extend, only): the receivers
         // are screens of this PC there, not a way to drive it.
@@ -244,15 +252,35 @@ class ScreenServer(
             // Windows: the new screens of the Virtual Display Driver.
             if (!DisplayLayouts.supported) {
                 onEvent("new screens: not available here (Windows needs the Virtual Display Driver): this screen instead")
-            } else if (VddPower.on { onEvent("driver: $it") } != VddPower.Result.DONE) {
-                // Off outside a sharing (VddPower): on now, with the permission of Windows.
-                onEvent("new screens: the driver could not be turned on (the permission of Windows is needed): this screen instead")
             } else {
+                // Off outside a sharing (VddPower): on now, with the permission of Windows.
+                // Never this screen instead: the person chose new screens, so without
+                // them nothing is shared, and a question says why.
+                val r = VddPower.on { onEvent("driver: $it") }
+                if (r != VddPower.Result.DONE) {
+                    onEvent(
+                        if (r == VddPower.Result.SAID_NO) "new screens: Windows did not get the permission to turn the driver on: the sharing ends"
+                        else "new screens: the driver could not be turned on: the sharing ends"
+                    )
+                    onDriverRefused?.invoke(r == VddPower.Result.SAID_NO)
+                    aborted = true
+                    (onScreenEnd ?: { stop() }).invoke()
+                    return false
+                }
                 vddOn = true
                 if (isEachMode(opt.screenMode)) {
                     prepareEach()?.let { return it }
                 } else {
-                    openVirtual()?.let { made -> synchronized(lock) { wayland = made } }
+                    val made = openVirtual()
+                    if (made == null) {
+                        // The new screen did not come: never this screen in its place.
+                        onEvent("new screens: the new screen could not be made: the sharing ends")
+                        onDriverRefused?.invoke(false)
+                        aborted = true
+                        (onScreenEnd ?: { stop() }).invoke()
+                        return false
+                    }
+                    synchronized(lock) { wayland = made }
                 }
             }
         }
