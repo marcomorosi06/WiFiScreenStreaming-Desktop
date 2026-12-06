@@ -150,7 +150,7 @@ object DisplayLayouts {
     /**
      * Whether this desktop can make and arrange new screens: KDE Plasma
      * (kscreen-doctor), GNOME 47 or later (gdctl), or Windows with the
-     * Virtual Display Driver installed and answering. The options that need
+     * Virtual Display Driver installed (off outside a sharing). The options that need
      * it are greyed out elsewhere. Read in the window: a Compose state.
      */
     val supported: Boolean
@@ -187,7 +187,8 @@ object DisplayLayouts {
 
     private fun check(): Boolean = when (val found = find()) {
         null -> false
-        is WindowsLayout -> found.driverAnswers()
+        // Windows: the driver installed (it is off outside a sharing: VddPower).
+        is WindowsLayout -> VddPower.device() != null
         else -> true
     }
 

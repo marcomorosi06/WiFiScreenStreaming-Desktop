@@ -42,6 +42,9 @@ object WinScreens {
     @JvmStatic external fun nativeVddCount(count: Int): Int
     @JvmStatic external fun nativeShortPath(path: String): String?
     @JvmStatic external fun nativeSigner(path: String): String?
+    @JvmStatic external fun nativeVddDevice(): String?
+    @JvmStatic external fun nativeAdapters(): String
+    @JvmStatic external fun nativeElevate(exe: String, params: String): Int
 }
 
 /** One line of nativeList, with what DisplayOutput does not hold. */

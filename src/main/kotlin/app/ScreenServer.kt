@@ -61,6 +61,10 @@ class ScreenServer(
     private val lock = Any()
     /** The shared screen of the desktop: a portal session (Linux), or a new screen (Linux, Windows); null for a monitor of Windows or macOS. */
     private var wayland: NewScreen? = null
+
+    /** Windows: the driver was turned on for this sharing, and is turned off after it. */
+    @Volatile
+    private var vddOn = false
     private var source: WfssVideoSource? = null
     private var encoderName: String? = null
     private var nativeW = 0
@@ -240,10 +244,16 @@ class ScreenServer(
             // Windows: the new screens of the Virtual Display Driver.
             if (!DisplayLayouts.supported) {
                 onEvent("new screens: not available here (Windows needs the Virtual Display Driver): this screen instead")
-            } else if (isEachMode(opt.screenMode)) {
-                prepareEach()?.let { return it }
+            } else if (VddPower.on { onEvent("driver: $it") } != VddPower.Result.DONE) {
+                // Off outside a sharing (VddPower): on now, with the permission of Windows.
+                onEvent("new screens: the driver could not be turned on (the permission of Windows is needed): this screen instead")
             } else {
-                openVirtual()?.let { made -> synchronized(lock) { wayland = made } }
+                vddOn = true
+                if (isEachMode(opt.screenMode)) {
+                    prepareEach()?.let { return it }
+                } else {
+                    openVirtual()?.let { made -> synchronized(lock) { wayland = made } }
+                }
             }
         }
         if (LinuxDesktop.isLinux) {
@@ -611,6 +621,17 @@ class ScreenServer(
         onStats(null)
         onControlled(false)
         onEvent("sharing stopped")
+        // Windows: the driver off again, with the permission of Windows (it may take a moment).
+        if (vddOn) {
+            vddOn = false
+            val off = Thread {
+                if (VddPower.off { onEvent("driver: $it") } != VddPower.Result.DONE)
+                    onEvent("the driver stays on: turn it off on the Share page, or it turns off when the PC restarts")
+            }
+            off.name = "wfss-driver-off"
+            off.isDaemon = true
+            off.start()
+        }
     }
 }
 

@@ -32,6 +32,12 @@
  *            signature is valid (WinVerifyTrust, no download for
  *            revocation): the app of the driver is opened only when signed
  *            by the expected signer (VddSetup.kt);
+ *  - device: the device of the driver (hardware id Root\MttVDD): its
+ *            instance id and whether it is turned on (SetupAPI, read only);
+ *            the adapters of the PC by name (to tell a virtual machine);
+ *  - elevate: one program of the system run with the permission of
+ *            Windows (ShellExecuteEx "runas": the person says yes or no),
+ *            waited for; used only with pnputil and schtasks (VddPower.kt);
  *  - guard:  WfssGuard, run by rundll32 in a process of its own: it waits
  *            for a line from this program at least every few seconds and,
  *            when the program dies or stops answering, puts the screens
@@ -53,6 +59,11 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shellapi.h>
+#include <setupapi.h>
+#include <cfgmgr32.h>
+#include <initguid.h>
+#include <devguid.h>
 #include <wincrypt.h>
 #include <softpub.h>
 #include <wintrust.h>
@@ -461,6 +472,124 @@ JNIEXPORT jstring JNICALL Java_WinScreens_nativeShortPath(JNIEnv *env, jclass cl
     DWORD n = GetShortPathNameW(in, out, MAX_PATH + 1);
     if (n == 0 || n > MAX_PATH) return NULL;
     return (*env)->NewString(env, (const jchar *)out, (jsize)n);
+}
+
+/*
+ * The device of the Virtual Display Driver: "instance-id<TAB>1" when it is
+ * turned on, "instance-id<TAB>0" when it is turned off (disabled), NULL
+ * when it is not installed. Read only (SetupAPI, no permission needed).
+ */
+JNIEXPORT jstring JNICALL Java_WinScreens_nativeVddDevice(JNIEnv *env, jclass cls)
+{
+    (void)cls;
+    HDEVINFO set = SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY, NULL, NULL, DIGCF_PRESENT);
+    if (set == INVALID_HANDLE_VALUE) return NULL;
+    wchar_t found[300];
+    found[0] = 0;
+    SP_DEVINFO_DATA dev;
+    for (DWORD i = 0; found[0] == 0; i++) {
+        ZeroMemory(&dev, sizeof(dev));
+        dev.cbSize = sizeof(dev);
+        if (!SetupDiEnumDeviceInfo(set, i, &dev)) break;
+        wchar_t ids[1024];
+        ZeroMemory(ids, sizeof(ids));
+        if (!SetupDiGetDeviceRegistryPropertyW(set, &dev, SPDRP_HARDWAREID, NULL, (PBYTE)ids, sizeof(ids) - 2 * sizeof(wchar_t), NULL))
+            continue;
+        int match = 0;
+        for (const wchar_t *id = ids; *id; id += wcslen(id) + 1)
+            if (_wcsicmp(id, L"Root\\MttVDD") == 0) match = 1;
+        if (!match) continue;
+        wchar_t inst[256];
+        if (!SetupDiGetDeviceInstanceIdW(set, &dev, inst, 256, NULL)) continue;
+        ULONG status = 0, problem = 0;
+        int on = 1;
+        if (CM_Get_DevNode_Status(&status, &problem, dev.DevInst, 0) == CR_SUCCESS) {
+            if ((status & DN_HAS_PROBLEM) && problem == CM_PROB_DISABLED) on = 0;
+        }
+        _snwprintf(found, 299, L"%ls\t%d", inst, on);
+        found[299] = 0;
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    if (found[0] == 0) return NULL;
+    return (*env)->NewString(env, (const jchar *)found, (jsize)wcslen(found));
+}
+
+/* The names of the display adapters of the PC, one per line (to tell a virtual machine). */
+JNIEXPORT jstring JNICALL Java_WinScreens_nativeAdapters(JNIEnv *env, jclass cls)
+{
+    (void)cls;
+    wchar_t out[2048];
+    size_t used = 0;
+    out[0] = 0;
+    DISPLAY_DEVICEW a;
+    for (DWORD i = 0; i < 32; i++) {
+        ZeroMemory(&a, sizeof(a));
+        a.cb = sizeof(a);
+        if (!EnumDisplayDevicesW(NULL, i, &a, 0)) break;
+        size_t n = wcslen(a.DeviceString);
+        if (n == 0 || wcsstr(out, a.DeviceString)) continue;
+        if (used + n + 2 >= 2048) break;
+        memcpy(out + used, a.DeviceString, n * sizeof(wchar_t));
+        used += n;
+        out[used++] = L'\n';
+        out[used] = 0;
+    }
+    return (*env)->NewString(env, (const jchar *)out, (jsize)used);
+}
+
+static wchar_t *jstring_to_w(JNIEnv *env, jstring s, jsize max)
+{
+    if (!s) return NULL;
+    jsize len = (*env)->GetStringLength(env, s);
+    if (len < 0 || len > max) return NULL;
+    wchar_t *w = (wchar_t *)calloc((size_t)len + 1, sizeof(wchar_t));
+    if (!w) return NULL;
+    const jchar *c = (*env)->GetStringChars(env, s, NULL);
+    if (!c) {
+        free(w);
+        return NULL;
+    }
+    memcpy(w, c, (size_t)len * sizeof(wchar_t));
+    (*env)->ReleaseStringChars(env, s, c);
+    return w;
+}
+
+/*
+ * Runs [exe] with [params] with the permission of Windows (UAC: the person
+ * says yes or no), hidden, and waits for it at most 120 s. The exit code;
+ * -2 when the person said no, -3 when it did not end in time, -1 when it
+ * could not start. Only absolute paths of the system are passed (Kotlin).
+ */
+JNIEXPORT jint JNICALL Java_WinScreens_nativeElevate(JNIEnv *env, jclass cls, jstring exe, jstring params)
+{
+    (void)cls;
+    wchar_t *file = jstring_to_w(env, exe, 1024);
+    wchar_t *args = jstring_to_w(env, params, 4096);
+    if (!file || !args) {
+        free(file);
+        free(args);
+        return -1;
+    }
+    SHELLEXECUTEINFOW sei;
+    ZeroMemory(&sei, sizeof(sei));
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
+    sei.lpVerb = L"runas";
+    sei.lpFile = file;
+    sei.lpParameters = args;
+    sei.nShow = SW_HIDE;
+    BOOL ok = ShellExecuteExW(&sei);
+    DWORD err = ok ? 0 : GetLastError();
+    free(file);
+    free(args);
+    if (!ok) return err == ERROR_CANCELLED ? -2 : -1;
+    if (!sei.hProcess) return -1;
+    DWORD w = WaitForSingleObject(sei.hProcess, 120000);
+    DWORD code = (DWORD)-1;
+    if (w == WAIT_OBJECT_0) GetExitCodeProcess(sei.hProcess, &code);
+    CloseHandle(sei.hProcess);
+    if (w != WAIT_OBJECT_0) return -3;
+    return (jint)code;
 }
 
 /* WinVerifyTrust on a file; the simple name of the signer in [name] when valid. */

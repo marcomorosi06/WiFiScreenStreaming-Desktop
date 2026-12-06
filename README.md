@@ -44,7 +44,7 @@ This application allows you to send your PC's screen to any device on the same l
 
 # 🖥️ Platform Support
 
-- **Windows** 10 and 11: capture with gdigrab or Desktop Duplication (ddagrab), hardware encoders (NVIDIA, Intel, AMD) or software. New screens for the viewers need the free [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) (MIT, not part of this program): *Share > This PC* gets its official app, Virtual Driver Control, with winget when you ask (after explaining what it is) and opens it: you press Install there. Remove works the same way.
+- **Windows** 10 and 11: capture with gdigrab or Desktop Duplication (ddagrab), hardware encoders (NVIDIA, Intel, AMD) or software. New screens for the viewers need the free [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) (MIT, not part of this program): *Share > This PC* gets its official app, Virtual Driver Control, with winget when you ask (after explaining what it is) and opens it: you press Install there. Remove works the same way. The driver is kept off: it is turned on only while you share with new screens (Windows asks for your permission at Start and at Stop), and a task of Windows turns it off at every start of the PC.
 - **macOS** 13 or newer: capture with AVFoundation, VideoToolbox encoder.
 - **Linux: Wayland only.** The screen is shared through the desktop's own dialog (xdg-desktop-portal, PipeWire), and mouse and keyboard only if you allow it there. **The program refuses to run on X11**, and never uses XWayland: on X11 any program can read the screen and the keyboard of every other one. GNOME, KDE Plasma, Sway, Hyprland and most desktops offer a Wayland session on the login screen.
 

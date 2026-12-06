@@ -119,7 +119,13 @@ data class Options(
     val closeToTray: Boolean = false,
     val startMinimized: Boolean = false,
     /** Linux: TITLE_BAR_PROGRAM or TITLE_BAR_SYSTEM; read once, at start. */
-    val titleBar: String = TITLE_BAR_PROGRAM
+    val titleBar: String = TITLE_BAR_PROGRAM,
+
+    /**
+     * Windows: the task of Windows that turns the Virtual Display Driver off
+     * at every start of the PC was made (platform/VddPower).
+     */
+    val vddBootTask: Boolean = false
 )
 
 /** A name typed by the person: printable characters only, at most 32 bytes of UTF-8. */
@@ -486,7 +492,8 @@ object Config {
             accent = lng("accent", d.accent),
             closeToTray = bool("closeToTray", d.closeToTray),
             startMinimized = bool("startMinimized", d.startMinimized),
-            titleBar = choice("titleBar", d.titleBar, listOf(TITLE_BAR_PROGRAM, TITLE_BAR_SYSTEM))
+            titleBar = choice("titleBar", d.titleBar, listOf(TITLE_BAR_PROGRAM, TITLE_BAR_SYSTEM)),
+            vddBootTask = bool("vddBootTask", d.vddBootTask)
         )
     }
 
@@ -506,7 +513,8 @@ object Config {
             "multicast" to o.multicast, "dscp" to o.dscp,
             "superBlocked" to o.superBlocked,
             "rxAudio" to o.rxAudio, "rxControl" to o.rxControl, "rxSoundDelay" to o.rxSoundDelay,
-            "theme" to o.theme, "accent" to o.accent, "closeToTray" to o.closeToTray, "startMinimized" to o.startMinimized, "titleBar" to o.titleBar
+            "theme" to o.theme, "accent" to o.accent, "closeToTray" to o.closeToTray, "startMinimized" to o.startMinimized, "titleBar" to o.titleBar,
+            "vddBootTask" to o.vddBootTask
         )
         // Properties.store() stamps the file with the current date: the
         // lines are written by hand so the settings say nothing about when

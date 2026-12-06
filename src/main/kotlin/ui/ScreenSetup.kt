@@ -102,6 +102,7 @@ fun ScreenSetup(state: AppState) {
     if (windows) {
         LaunchedEffect(Unit) {
             while (true) {
+                DriverTask.refresh()
                 kotlinx.coroutines.delay(5_000)
                 DisplayLayouts.supported
             }

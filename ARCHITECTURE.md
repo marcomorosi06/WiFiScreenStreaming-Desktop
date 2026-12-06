@@ -97,6 +97,7 @@ line differs), and so is `native/wfss-host`.
 | `WindowsLayout.kt` | `DisplayLayout` (WindowsLayout), `WinScreens` | Windows only: the screens of Windows through `wfss_screens.dll`; the screens of the Virtual Display Driver told apart (monitor MTT1337, adapter MttVDD); names for people (`title`); the guard is rundll32 with `WfssGuard` |
 | `NewScreens.kt` | `NewScreen` (WaylandSession on Linux, VddScreen on Windows), `ScreenCapture` (FollowingCapture) | one new screen of a sharing whatever the system; on Windows a screen of the driver turned on for the sharing and off after it, captured with gdigrab and followed when moved |
 | `VddSetup.kt` | - | Windows only: gets the driver's app (Virtual Driver Control) with winget and opens it for Install or Uninstall, waits for the driver, only after the button and the yes of `ui/DriverSetup` |
+| `VddPower.kt` | - | Windows only: the device of the driver on only during a sharing (pnputil, with the permission of Windows), and the task of Windows that turns it off at every start of the PC (schtasks) |
 | `../ui/DriverSetup.kt` | - | Windows only: the card of the driver on the Share page and the question before installing it |
 | `KeyVault.kt` | `DesktopArchive`, `NativeVault` | the directory of the archive and K_arch: the Secret Service on Linux, the Keychain on macOS, DPAPI on Windows |
 
@@ -134,7 +135,12 @@ and the fixed id of the package of the driver's app, then that app
 (Virtual Driver Control, where winget put it in `%LOCALAPPDATA%`), opened
 by `explorer.exe` of the system so that it can ask for the permission,
 only when Windows finds its signature valid and of SignPath Foundation
-(`nativeSigner`, WinVerifyTrust).
+(`nativeSigner`, WinVerifyTrust). With the permission of Windows
+(ShellExecuteEx "runas", the person says yes each time) it runs only
+`pnputil.exe` (`/enable-device`, `/disable-device`) and `schtasks.exe`
+(`/Create` and `/Delete` of one task, "WiFi Screen Streaming\Virtual Display
+Driver off at startup"), both from System32, with the instance id of the
+driver as Windows gives it, checked to letters, digits and `\ _ & . -`.
 
 ### app/
 
@@ -310,7 +316,10 @@ The files of the previous protocol (`identity.key`, `devices.tsv`,
   as the driver makes it: through it a program can change how many
   virtual screens there are, not see them. This program sends it only
   `PING` and `SETDISPLAYCOUNT`, asks for more screens only when needed,
-  never for fewer, and turns its screens on only for a sharing.
+  never for fewer, and turns its screens on only for a sharing. The
+  driver itself is off outside a sharing, and a task of Windows turns it
+  off at every start of the PC, so a screen of it can never be left in the
+  way.
 - **Linux**: Wayland only (section 8).
 
 ## 8. Linux: Wayland only

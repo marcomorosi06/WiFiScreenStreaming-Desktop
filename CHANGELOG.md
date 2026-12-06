@@ -265,6 +265,33 @@ All notable changes to WiFi Screen Streaming (Desktop).
   counts as gone, `WaylandSession.lost`), and the screens are read only as
   a backstop every 30 s. The other safeguards are unchanged.
 
+### The driver is off whenever nobody shares
+
+With the driver installed, a virtual machine started with a mouse that
+clicked nothing, and Win+P could not undo it; turning the driver off in
+Device Manager did (most likely a screen of the driver that Windows turned
+on at start, and made the main one). This must never happen, so:
+
+- The device of the driver is now turned off (disabled) outside a
+  sharing: on at Start and off at Stop with `pnputil` of System32 and the
+  permission of Windows each time (`platform/VddPower.kt`; the library
+  runs it with ShellExecuteEx "runas" and reads the device with SetupAPI).
+  Refused at Start: the sharing goes on with This screen.
+- A task of Windows, made once after installing (one permission), turns
+  the driver off at every start of the PC, as the system and before anyone
+  logs in (`schtasks`, folder "WiFi Screen Streaming"): whatever happened
+  (a crash, a power cut, a refused permission), the PC starts without it.
+  Remove deletes the task too. Kept in the settings as `vddBootTask`.
+- Installing ends with these two permissions ("Almost done"); refused,
+  the page says the setup is not finished, with Finish setup, and new
+  screens wait for it.
+- If the driver is on while nothing uses it (a sharing that did not end
+  well), the Share page says so with Turn it off.
+- New screens are offered when the driver is installed, on or off.
+- Virtual machines: the question before installing adds a plain warning
+  (the mouse of the machine may click in the wrong place while the driver
+  is on). The adapters of the PC are read by name to tell one.
+
 ### New screens on Windows, part 3: the page, the driver, the documents
 
 - Share > This PC is now on Windows too (where `wfss_screens` loads), with

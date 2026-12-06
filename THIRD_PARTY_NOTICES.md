@@ -51,6 +51,7 @@ system and keep their own licences:
 | The sans-serif font of the system (through the Java runtime and fontconfig: usually Noto Sans or DejaVu Sans on Linux) | the licence of that font (Noto: SIL OFL 1.1; DejaVu: Bitstream Vera licence) | drawn into the waiting cells of One each, inside the picture sent; no font file is shipped or copied |
 | Windows: WASAPI, DPAPI, SendInput; macOS: ScreenCaptureKit, Keychain, CoreGraphics | system | sound, the key of the archive, typing |
 | Windows: user32 (EnumDisplayDevices, ChangeDisplaySettingsEx), `rundll32.exe` | system | new screens: reading and arranging the screens (`wfss_screens.dll`); the guard that puts them back if the program dies |
+| Windows: `pnputil.exe`, `schtasks.exe` (System32) | system | run with the permission of Windows: the Virtual Display Driver on at Start and off at Stop, and a task that turns it off at every start of the PC |
 | Windows: winget (Windows Package Manager, App Installer) | MIT (Microsoft) | run as a separate program, only when the person presses Install or Remove for the Virtual Display Driver and says yes |
 
 ## Optional, installed by the person, not shipped

@@ -107,13 +107,13 @@ object VddSetup {
     fun install(note: (String) -> Unit, inApp: () -> Unit): Result {
         cancelled = false
         val layout = WindowsLayout.find() ?: return Result.FAILED
-        if (!layout.driverAnswers()) {
+        if (VddPower.device() == null) {
             val app = controlApp() ?: fetchApp(note) ?: return if (winget() == null) Result.NO_WINGET else Result.NO_APP
             if (!open(app, note)) return Result.FAILED
             inApp()
-            if (!waitFor(layout, answering = true)) return if (cancelled) Result.CANCELLED else Result.FAILED
+            if (!waitFor { VddPower.device() != null && layout.driverAnswers() }) return if (cancelled) Result.CANCELLED else Result.FAILED
         }
-        turnOffDriverScreens(layout)
+        if (layout.driverAnswers()) turnOffDriverScreens(layout)
         DisplayLayouts.recheck()
         return Result.DONE
     }
@@ -126,11 +126,11 @@ object VddSetup {
     fun uninstall(note: (String) -> Unit, inApp: () -> Unit): Result {
         cancelled = false
         val layout = WindowsLayout.find() ?: return Result.FAILED
-        if (layout.driverAnswers()) {
+        if (VddPower.device() != null) {
             val app = controlApp() ?: fetchApp(note) ?: return if (winget() == null) Result.NO_WINGET else Result.NO_APP
             if (!open(app, note)) return Result.FAILED
             inApp()
-            if (!waitFor(layout, answering = false)) return if (cancelled) Result.CANCELLED else Result.FAILED
+            if (!waitFor { VddPower.device() == null }) return if (cancelled) Result.CANCELLED else Result.FAILED
         }
         DisplayLayouts.recheck()
         winget()?.let { w ->
@@ -208,10 +208,10 @@ object VddSetup {
 
     private fun clean(text: String?): String = (text ?: "").filter { it in ' '..'~' }.take(200)
 
-    private fun waitFor(layout: WindowsLayout, answering: Boolean): Boolean {
+    private fun waitFor(done: () -> Boolean): Boolean {
         val until = System.currentTimeMillis() + APP_WAIT_MS
         while (System.currentTimeMillis() < until && !cancelled) {
-            if (layout.driverAnswers() == answering) {
+            if (done()) {
                 // Let the driver settle (its first screen, or its leaving).
                 Thread.sleep(1_500)
                 return true
