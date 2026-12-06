@@ -277,7 +277,11 @@ All notable changes to WiFi Screen Streaming (Desktop).
   used instead of no picture at all, and the capture label says so.
 - The badge is smaller (one line: who and what, Stop, and a button to
   fold it) and folds into a small round button at the top of the screen;
-  a click opens it again. Each session starts with it open.
+  a click opens it again. Each session starts with it open. Folding and
+  opening are animated: one shape that shrinks and grows on a spring, the
+  words and buttons sliding in and out, the colour following. The window
+  keeps the size of the open pill; its transparent rest lets the clicks
+  through.
 
 ### Building, and the badge on Windows and macOS
 

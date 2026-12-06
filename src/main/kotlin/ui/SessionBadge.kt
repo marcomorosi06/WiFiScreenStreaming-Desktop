@@ -15,6 +15,7 @@
  * limitations under the Licence.
  */
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -133,28 +134,20 @@ class SessionBadge(private val onStop: () -> Unit) {
         made.setContent {
             val colors = scheme ?: return@setContent
             MaterialTheme(colorScheme = colors) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    if (small) {
-                        BadgeDot(controlled) { fold(false) }
-                    } else {
-                        BadgePill(who, controlled, onStop) { fold(true) }
-                    }
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                    BadgePill(who, controlled, small, onStop, onFold = { fold(true) }, onOpen = { fold(false) })
                 }
             }
         }
-        made.size = sizeNow()
+        // The window keeps the size of the open pill: the pill grows and
+        // shrinks inside it, and the transparent rest lets the clicks through.
+        made.size = java.awt.Dimension(PILL_WIDTH, PILL_HEIGHT)
         return made
     }
 
-    private fun sizeNow() = if (small) java.awt.Dimension(DOT_SIZE, DOT_SIZE) else java.awt.Dimension(PILL_WIDTH, PILL_HEIGHT)
-
-    /** Folds the pill into the small button at the top, or opens it again. */
+    /** Folds the pill into the small button at the top, or opens it again (animated by the pill). */
     private fun fold(fold: Boolean) {
         small = fold
-        SwingUtilities.invokeLater {
-            window?.size = sizeNow()
-            place()
-        }
     }
 
     /** Where Compose cannot make the pill: the same words on a red bar. */
@@ -212,7 +205,6 @@ class SessionBadge(private val onStop: () -> Unit) {
         /** The window around the pill: the pill is centred in it, the rest is transparent. */
         private const val PILL_WIDTH = 440
         private const val PILL_HEIGHT = 64
-        private const val DOT_SIZE = 52
 
         /** The program icon with a red dot: the tray says a session is running. */
         fun badged(images: List<Image>): List<Image> = images.map { source ->
@@ -235,77 +227,91 @@ class SessionBadge(private val onStop: () -> Unit) {
     }
 }
 
-/** Who, what, the one button and a button to fold it: the error container of the theme, fully rounded. */
+/**
+ * Who, what, the one button and a button to fold it: the error container
+ * of the theme, fully rounded. Folded, it is a round button with the icon;
+ * the change is one shape that grows and shrinks on a spring, the words and
+ * buttons sliding in and out, the colour following.
+ */
 @androidx.compose.runtime.Composable
-private fun BadgePill(who: String, controlled: Boolean, onStop: () -> Unit, onFold: () -> Unit) {
+private fun BadgePill(
+    who: String,
+    controlled: Boolean,
+    small: Boolean,
+    onStop: () -> Unit,
+    onFold: () -> Unit,
+    onOpen: () -> Unit
+) {
     val scheme = MaterialTheme.colorScheme
+    // Springy and quick, like the motion of Material 3 Expressive.
+    val size = androidx.compose.animation.core.spring<androidx.compose.ui.unit.IntSize>(dampingRatio = 0.75f, stiffness = 500f)
+    val container by androidx.compose.animation.animateColorAsState(
+        if (small) scheme.error else scheme.errorContainer,
+        androidx.compose.animation.core.spring(stiffness = 500f),
+        label = "badge colour"
+    )
+    val content by androidx.compose.animation.animateColorAsState(
+        if (small) scheme.onError else scheme.onErrorContainer,
+        androidx.compose.animation.core.spring(stiffness = 500f),
+        label = "badge ink"
+    )
     Surface(
         shape = CircleShape,
-        color = scheme.errorContainer,
-        contentColor = scheme.onErrorContainer,
+        color = container,
+        contentColor = content,
         shadowElevation = 4.dp,
-        modifier = Modifier.widthIn(max = 420.dp)
+        modifier = Modifier.padding(top = 8.dp).widthIn(max = 420.dp)
     ) {
         Row(
-            Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            Modifier
+                .then(if (small) Modifier.clickable(onClick = onOpen) else Modifier)
+                .padding(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
-                Modifier.size(32.dp).background(scheme.error, CircleShape),
+                Modifier.size(32.dp).background(if (small) container else scheme.error, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     if (controlled) Icons.Rounded.Mouse else Icons.Rounded.Visibility,
-                    contentDescription = null,
+                    contentDescription = if (small) (if (controlled) "Someone is controlling this PC: open" else "Someone is watching: open") else null,
                     tint = scheme.onError,
                     modifier = Modifier.size(18.dp)
                 )
             }
-            Spacer(Modifier.width(10.dp))
-            Text(
-                who + if (controlled) " is controlling this PC" else " is watching",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
-            )
-            Spacer(Modifier.width(10.dp))
-            Button(
-                onClick = onStop,
-                colors = ButtonDefaults.buttonColors(containerColor = scheme.error, contentColor = scheme.onError),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                modifier = Modifier.height(32.dp)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !small,
+                enter = androidx.compose.animation.expandHorizontally(size, expandFrom = Alignment.Start) +
+                    androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(160, delayMillis = 60)),
+                exit = androidx.compose.animation.shrinkHorizontally(size, shrinkTowards = Alignment.Start) +
+                    androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(90))
             ) {
-                Icon(Icons.Rounded.StopCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if (controlled) "Stop and revoke" else "Stop", style = MaterialTheme.typography.labelLarge)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        who + if (controlled) " is controlling this PC" else " is watching",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 220.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Button(
+                        onClick = onStop,
+                        colors = ButtonDefaults.buttonColors(containerColor = scheme.error, contentColor = scheme.onError),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Icon(Icons.Rounded.StopCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (controlled) "Stop and revoke" else "Stop", style = MaterialTheme.typography.labelLarge)
+                    }
+                    androidx.compose.material3.IconButton(onClick = onFold, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.ExpandLess, contentDescription = "Make it small", modifier = Modifier.size(20.dp))
+                    }
+                }
             }
-            androidx.compose.material3.IconButton(onClick = onFold, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.ExpandLess, contentDescription = "Make it small", modifier = Modifier.size(20.dp))
-            }
-        }
-    }
-}
-
-/** The pill folded: a round button with the icon; a click opens it again. */
-@androidx.compose.runtime.Composable
-private fun BadgeDot(controlled: Boolean, onOpen: () -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    Surface(
-        onClick = onOpen,
-        shape = CircleShape,
-        color = scheme.error,
-        contentColor = scheme.onError,
-        shadowElevation = 4.dp,
-        modifier = Modifier.size(40.dp)
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                if (controlled) Icons.Rounded.Mouse else Icons.Rounded.Visibility,
-                contentDescription = if (controlled) "Someone is controlling this PC: open" else "Someone is watching: open",
-                modifier = Modifier.size(20.dp)
-            )
         }
     }
 }
