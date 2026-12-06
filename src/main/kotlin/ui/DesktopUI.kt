@@ -28,6 +28,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -202,7 +203,7 @@ private fun RailItem(icon: ImageVector, label: String, selected: Boolean, live: 
     }
 }
 
-/** What happened, newest last. In memory only: it is gone when the program closes. */
+/** What happened, newest last, selectable with the mouse to copy it. In memory only: it is gone when the program closes. */
 @Composable
 fun EventList(state: AppState) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -213,9 +214,12 @@ fun EventList(state: AppState) {
     val list = rememberLazyListState()
     LaunchedEffect(state.log.size) { if (state.log.isNotEmpty()) list.scrollToItem(state.log.size - 1) }
     Box(Modifier.fillMaxWidth().height(200.dp).clip(RoundedCornerShape(16.dp)).background(tileColor())) {
-        LazyColumn(state = list, modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp)) {
-            items(state.log) { line ->
-                Text(line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+        // One selection across every line: drag over them and copy (Ctrl+C or the menu of the right button).
+        androidx.compose.foundation.text.selection.SelectionContainer {
+            LazyColumn(state = list, modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp)) {
+                items(state.log) { line ->
+                    Text(line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                }
             }
         }
         VerticalScrollbar(rememberScrollbarAdapter(list), Modifier.align(Alignment.CenterEnd).fillMaxHeight())
@@ -305,7 +309,11 @@ private fun Questions(state: AppState) {
                 title = "Pair with this device?",
                 lines = listOfNotNull(
                     "${q.name.ifEmpty { "(no name)" }}, declared, not verified, from ${q.address}.",
-                    q.code.takeIf { it.isNotEmpty() }?.let { "Code: ${it.chunked(3).joinToString(" ")}. The other device must show exactly the same digits: if not, say No." },
+                    if (q.code.isNotEmpty()) {
+                        "Code: ${q.code.chunked(3).joinToString(" ")}. The other device must show exactly the same digits: if not, say No."
+                    } else {
+                        "It used the code of this window (scanned or typed): there are no digits to compare. Say Pair if it is the device you expect."
+                    },
                     "",
                     "A paired device may then ask to watch this screen; you decide for each one what it may do (Devices)."
                 ),
@@ -342,7 +350,41 @@ private fun Questions(state: AppState) {
         )
         return
     }
+    state.screenAsks.firstOrNull()?.let {
+        ScreenAskQuestion(state, it)
+        return
+    }
     state.window?.let { WindowPanel(state, it) }
+}
+
+/**
+ * One each: where the screen of a device goes, the first time it watches.
+ * Its screen is already there, on the chosen side: dragging it on the map
+ * and keeping the place is all that is asked; the place is then used every
+ * time that device watches. Not now asks again next time.
+ */
+@Composable
+private fun ScreenAskQuestion(state: AppState, a: ScreenAsk) {
+    var dropped by remember(a) { mutableStateOf<Pair<Int, Int>?>(null) }
+    Scrim {
+        Dialog {
+            Column(Modifier.padding(28.dp).widthIn(min = 460.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Where does the screen of ${a.device} go?", style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    "${a.device} has a screen of its own now, next to the screens of this PC. Drag it where you want it: " +
+                        "WFSS puts it there every time ${a.device} watches.",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                ScreenMap(a.outputs, listOf(a.screen), a.labels, focus = a.screen) { _, x, y -> dropped = x to y }
+                Hint(if (dropped == null) "It is where the coloured screen is now: drag it, or use the arrows." else "It moves there when you keep this place.")
+                Spacer(Modifier.height(8.dp))
+                ButtonGroup(Modifier.fillMaxWidth().wrapContentWidth(Alignment.End)) {
+                    OutlinedButton(onClick = { state.answerScreenAsk(a, null, false) }, shape = groupShape(0, 2)) { Text("Not now") }
+                    Button(onClick = { state.answerScreenAsk(a, dropped, true) }, shape = groupShape(1, 2)) { Text("Keep this place") }
+                }
+            }
+        }
+    }
 }
 
 /** Section 40.3: the control question, with the field of the code. Enter does not answer. */
@@ -418,10 +460,17 @@ private fun WindowPanel(state: AppState, w: PairWindow) {
                     PinDigits(w.text)
                     Hint("Then both screens show six digits: they must be the same.")
                 } else {
-                    Text("On the other device: Watch > Type its code (on a phone: Receive > With a code), and type:", style = MaterialTheme.typography.bodyLarge)
-                    Text(w.text, style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Monospace)
-                    Hint("Only a device that holds this code can find this window; a photo of it is not enough to sit in the middle.")
-                }
+                    Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (w.qr.isNotEmpty()) QrImage(w.qr, Modifier.width(200.dp))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("On a phone: Receive > With a code > Scan, and point it here.", style = MaterialTheme.typography.bodyLarge)
+                            Text("On a PC: Watch > Type its code, and type:", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            androidx.compose.foundation.text.selection.SelectionContainer {
+                                Text(w.text, style = MaterialTheme.typography.titleMedium, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                    }
+                    }
                 Hint("Open for $left s more, for one pairing. While it is open no viewer gets a new picture.")
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     OutlinedButton(onClick = { state.closePairing() }) { Text("Close pairing") }
@@ -434,7 +483,10 @@ private fun WindowPanel(state: AppState, w: PairWindow) {
 @Composable
 private fun Scrim(content: @Composable () -> Unit) {
     Box(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)).clickable(enabled = true, onClick = {}),
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f))
+            // Only to keep the clicks off the page below: no hover or press
+            // highlight, which lit the whole window under the mouse.
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
         contentAlignment = Alignment.Center
     ) { content() }
 }

@@ -189,6 +189,48 @@ object LinuxDesktop {
         System.setProperty("skiko.renderApi", "SOFTWARE")
     }
 
+    /**
+     * The icon and the name in the task bar. On Wayland the desktop finds
+     * them through the application id of the window ([appId]) in a desktop
+     * entry of the same name; without one it shows its generic icon. The
+     * entry is written in the folders of this user (XDG_DATA_HOME), never
+     * shown in the menus (NoDisplay), with the icon of the app next to the
+     * other icons; rewritten only when its content changes. Off the
+     * interface thread.
+     */
+    fun installDesktopEntry(appId: String) {
+        if (!isLinux) return
+        Thread({
+            runCatching {
+                val home = System.getProperty("user.home") ?: return@runCatching
+                val data = java.io.File(System.getenv("XDG_DATA_HOME")?.takeIf { it.isNotBlank() } ?: "$home/.local/share")
+                val icon = java.io.File(data, "icons/hicolor/256x256/apps/$appId.png")
+                val png = LinuxDesktop::class.java.getResourceAsStream("/app_icon.png")?.use { it.readBytes() } ?: return@runCatching
+                if (!icon.isFile || !icon.readBytes().contentEquals(png)) {
+                    icon.parentFile.mkdirs()
+                    icon.writeBytes(png)
+                }
+                // The launcher of an installed package when there is one; a run from the sources has none.
+                val exec = System.getProperty("jpackage.app-path")?.takeIf { java.io.File(it).canExecute() && it.none { c -> c == '"' || c == '\\' || c == '%' || c == '\n' } }
+                val entry = buildString {
+                    append("[Desktop Entry]\n")
+                    append("Type=Application\n")
+                    append("Name=WiFi Screen Streaming\n")
+                    append("Icon=").append(icon.path).append('\n')
+                    append("Exec=").append(exec?.let { "\"$it\"" } ?: "true").append('\n')
+                    append("StartupWMClass=").append(appId).append('\n')
+                    append("NoDisplay=true\n")
+                    append("Terminal=false\n")
+                }
+                val file = java.io.File(data, "applications/$appId.desktop")
+                if (!file.isFile || file.readText() != entry) {
+                    file.parentFile.mkdirs()
+                    file.writeText(entry)
+                }
+            }
+        }, "wfss-desktop-entry").apply { isDaemon = true }.start()
+    }
+
     /** For a run without windows: AWT never starts at all. */
     fun prepareHeadless() {
         if (!isLinux) return
@@ -263,9 +305,17 @@ class WaylandSession private constructor(
     @Volatile
     internal var streamHeight = 0
 
-    /** False once the desktop ended the sharing (the person stopped it from the panel, say). */
+    /** The picture stopped for good (the stream failed or ended), seen by the capture. */
+    @Volatile
+    internal var lost = false
+
+    /**
+     * False once the desktop ended the sharing (the person stopped it from
+     * the panel, say) or its picture stopped for good: a cheap check, made
+     * every second by the virtual screens instead of reading the screens.
+     */
     val alive: Boolean
-        get() = gate.read { !closed && WaylandNative.nativeAlive(handle) }
+        get() = !lost && gate.read { !closed && WaylandNative.nativeAlive(handle) }
 
     internal inline fun <T> withHandle(block: (Long) -> T): T? = gate.read {
         if (closed) null else block(handle)
@@ -530,7 +580,10 @@ class WaylandCapture internal constructor(private val session: WaylandSession) :
             reached = true
             WaylandNative.nativeFrame(it, info, timeoutMs.coerceIn(0, 5_000))
         }
-        if (!reached || info[4] == 0) throw IllegalStateException("the desktop ended the screen sharing")
+        if (!reached || info[4] == 0) {
+            session.lost = true
+            throw IllegalStateException("the desktop ended the screen sharing")
+        }
         if (buffer == null) return null
         val format = when (info[3]) {
             1 -> org.bytedeco.ffmpeg.global.avutil.AV_PIX_FMT_BGR0

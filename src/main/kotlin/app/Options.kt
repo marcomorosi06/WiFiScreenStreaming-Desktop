@@ -85,12 +85,24 @@ data class Options(
     /** Control may be asked on this desktop: conditions 3 and 4 of section 31.1, which no desktop has proved yet (section 38). */
     val input: Boolean = false,
     val maxViewers: Int = 4,
-    /** Linux: SCREEN_MIRROR, SCREEN_EXTEND or SCREEN_ONLY (platform/VirtualScreens). Never saved as only. */
+    /** Linux: one of SCREEN_MODES (platform/VirtualScreens). Never saved with the physical screens off (savedScreenMode). */
     val screenMode: String = SCREEN_MIRROR,
     /** Where the virtual screen goes, next to the main one: one of SCREEN_SIDES. */
     val screenSide: String = "right",
     /** A place chosen on the map: "dx,dy" from the top left of the main screen; empty: screenSide. */
     val screenPlace: String = "",
+    /**
+     * One each: the place of the screen of every device, "key=dx,dy;..."
+     * (ScreenPlaces). The key is a hash of the code of the pair, never the
+     * code or the name: the settings say nothing of who was paired.
+     */
+    val screenPlaces: String = "",
+    /**
+     * Which screen is the main one (panel and taskbar) while sharing: "" the
+     * one of this PC, "new" the virtual screen (extend, only), or the key of
+     * a device (one each, a hash as in screenPlaces).
+     */
+    val screenMain: String = "",
     val multicast: Boolean = false,
     val dscp: Boolean = true,
     val superBlocked: Boolean = false,
@@ -180,7 +192,7 @@ fun parse(args: Array<String>, base: Options = Options()): Options {
                 o = o.copy(audioCapture = CAPTURE_CABLE, audioCable = name)
             }
             "--input" -> o = o.copy(input = true)
-            "--screen" -> o = o.copy(screenMode = next(a).takeIf { it in SCREEN_MODES } ?: error("--screen is mirror, extend or only"))
+            "--screen" -> o = o.copy(screenMode = next(a).takeIf { it in SCREEN_MODES } ?: error("--screen is mirror, extend, only, each or each-only"))
             "--screen-side" -> o = o.copy(screenSide = next(a).takeIf { it in SCREEN_SIDES } ?: error("--screen-side is left, right, above or below"))
             "--no-input" -> o = o.copy(input = false)
             "--no-receive-audio" -> o = o.copy(rxAudio = false)
@@ -249,8 +261,11 @@ fun usage() {
         who may do what (per paired device: Devices page)
           --input               control may be asked on this desktop (not proved, section 38)
           --screen <mode>       Linux, KDE Plasma: mirror (default), extend (a new virtual
-                                screen for the viewers) or only (the virtual screen alone,
-                                the screens of this PC off, back by themselves); no control
+                                screen for the viewers), only (the virtual screen alone,
+                                the screens of this PC off, back by themselves), each
+                                (a screen of its own for every device that watches, up
+                                to 4, all in one picture) or each-only (each, with the
+                                screens of this PC off while watched); no control
           --screen-side <side>  where the virtual screen goes: left, right, above, below
           --no-input            never                                 (default)
 
@@ -456,9 +471,11 @@ object Config {
             input = bool("input", d.input),
             maxViewers = int("maxViewers", d.maxViewers).coerceIn(1, 16),
             // Only is never where a start begins from the saved settings.
-            screenMode = choice("screenMode", d.screenMode, SCREEN_MODES).let { if (it == SCREEN_ONLY) SCREEN_EXTEND else it },
+            screenMode = savedScreenMode(choice("screenMode", d.screenMode, SCREEN_MODES)),
             screenSide = choice("screenSide", d.screenSide, SCREEN_SIDES),
             screenPlace = text("screenPlace", d.screenPlace).takeIf { parsePlace(it) != null } ?: "",
+            screenPlaces = ScreenPlaces.clean(text("screenPlaces", d.screenPlaces)),
+            screenMain = text("screenMain", d.screenMain).takeIf { ScreenPlaces.validMain(it) } ?: "",
             multicast = bool("multicast", d.multicast),
             dscp = bool("dscp", d.dscp),
             superBlocked = bool("superBlocked", d.superBlocked),
@@ -483,7 +500,9 @@ object Config {
             "audioInternal" to o.audioInternal, "audioMuteLocal" to o.audioMuteLocal,
             "audioCapture" to o.audioCapture, "audioCable" to o.audioCable,
             "input" to o.input, "maxViewers" to o.maxViewers,
-            "screenMode" to (if (o.screenMode == SCREEN_ONLY) SCREEN_EXTEND else o.screenMode), "screenSide" to o.screenSide, "screenPlace" to o.screenPlace,
+            "screenMode" to savedScreenMode(o.screenMode), "screenSide" to o.screenSide, "screenPlace" to o.screenPlace,
+            "screenPlaces" to ScreenPlaces.clean(o.screenPlaces),
+            "screenMain" to o.screenMain.takeIf { ScreenPlaces.validMain(it) }.orEmpty(),
             "multicast" to o.multicast, "dscp" to o.dscp,
             "superBlocked" to o.superBlocked,
             "rxAudio" to o.rxAudio, "rxControl" to o.rxControl, "rxSoundDelay" to o.rxSoundDelay,
@@ -566,5 +585,55 @@ object PrivateFile {
     /** Removes temporary files left by a write that did not end. */
     fun sweep(folder: File) {
         folder.listFiles()?.filter { it.name.endsWith(".tmp") }?.forEach { runCatching { it.delete() } }
+    }
+}
+
+/**
+ * The places of the screens of the devices in One each: "key=dx,dy" joined
+ * by ";", at most MAX entries, the newest last. A key is the first 12 hex
+ * digits of SHA-256 over a fixed label and the code of the pair: enough to
+ * tell the devices of this PC apart, nothing that names them.
+ */
+object ScreenPlaces {
+    private const val MAX = 16
+
+    /** A value of Options.screenMain: "", "new" or a key. */
+    fun validMain(v: String): Boolean = v.isEmpty() || v == "new" || (v.length == 12 && v.all { it in '0'..'9' || it in 'a'..'f' })
+
+    fun keyOf(pairCode: String): String? {
+        val code = pairCode.trim().uppercase()
+        if (code.isEmpty()) return null
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(("wfss-screen-place|" + code).toByteArray(Charsets.UTF_8))
+        return digest.take(6).joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    fun parse(text: String): LinkedHashMap<String, Pair<Int, Int>> {
+        val out = LinkedHashMap<String, Pair<Int, Int>>()
+        for (entry in text.split(';')) {
+            val eq = entry.indexOf('=')
+            if (eq <= 0) continue
+            val key = entry.substring(0, eq).trim()
+            if (key.length != 12 || !key.all { it in '0'..'9' || it in 'a'..'f' }) continue
+            val place = parsePlace(entry.substring(eq + 1)) ?: continue
+            out.remove(key)
+            out[key] = place
+        }
+        while (out.size > MAX) out.remove(out.keys.first())
+        return out
+    }
+
+    fun format(places: Map<String, Pair<Int, Int>>): String =
+        places.entries.toList().takeLast(MAX).joinToString(";") { (k, v) -> "$k=${v.first},${v.second}" }
+
+    fun clean(text: String): String = format(parse(text))
+
+    fun get(text: String, key: String): Pair<Int, Int>? = parse(text)[key]
+
+    /** The text with the place of [key] set, as the newest. */
+    fun with(text: String, key: String, place: Pair<Int, Int>): String {
+        val all = parse(text)
+        all.remove(key)
+        all[key] = place
+        return format(all)
     }
 }

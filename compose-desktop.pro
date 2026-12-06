@@ -14,6 +14,12 @@
 -keep class NativeInput { *; }
 -keep class WaylandNative { *; }
 
+# ---------------------------------------------------------------- ZXing
+# The QR code of the pairing window. ZXing reads its options with
+# Enum.valueOf (ErrorCorrectionLevel): the shrinker must not unbox or
+# remove its enums, or the QR code silently does not appear.
+-keep class com.google.zxing.** { *; }
+
 # ---------------------------------------------------------------- JavaCV / JavaCPP / FFmpeg
 # JavaCPP loads its classes, fields and native libraries by reflection and
 # from JNI: nothing of it may be removed or renamed.

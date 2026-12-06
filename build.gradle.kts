@@ -75,6 +75,8 @@ dependencies {
     // The Material icons of the interface (navigation, sections, buttons):
     // vector drawings compiled into classes, Apache-2.0, nothing loaded at run time.
     implementation("org.jetbrains.compose.material:material-icons-extended:1.7.3")
+    // QR codes of the pairing window: ZXing core (Apache-2.0, pure Java, no network).
+    implementation("com.google.zxing:core:3.5.3")
 
     implementation("org.bytedeco:javacv:$javacvVersion")
     implementation("org.bytedeco:ffmpeg:$ffmpegVersion:$targetPlatform" + if (gplFfmpeg) "-gpl" else "")

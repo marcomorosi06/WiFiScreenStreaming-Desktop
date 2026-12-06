@@ -17,6 +17,7 @@ them.
 | Rust standard library (inside `libwfss_host`, built from `native/wfss-host`) | the Rust toolchain used to build, 1.97 or later | the Rust project developers | MIT OR Apache-2.0, used under Apache-2.0 (`Apache-2.0.txt`) | the runtime of the native protocol library |
 | Compose Multiplatform (runtime, UI, foundation, Material 3) | plugin 1.12.2, material3 1.12.0-alpha03 | JetBrains, Google / AOSP | Apache-2.0 | the window |
 | Material icons for Compose (material-icons-extended) | 1.7.3 | JetBrains, Google / AOSP | Apache-2.0 | the icons of the window |
+| ZXing core (`com.google.zxing:core`) | 3.5.3 | the ZXing authors | Apache-2.0 (`Apache-2.0.txt`) | drawing the QR code of a pairing window, for a phone to scan; pure Java, no network |
 | Skiko, with Skia inside | through Compose | JetBrains; Google | Apache-2.0; Skia: BSD-3-Clause (`Skia-BSD-3-Clause.txt`) | drawing the window |
 | AndroidX libraries used by Compose (collection, lifecycle, annotation, ...) | through Compose | Google / AOSP | Apache-2.0 | - |
 | Kotlin standard library, kotlinx.coroutines (core, swing) | 2.4.20, 1.10.2 | JetBrains | Apache-2.0 | the language runtime; the Swing module runs the window's coroutines on the event thread |
@@ -47,6 +48,7 @@ system and keep their own licences:
 | PulseAudio client libraries (`libpulse`, `libpulse-simple`), or PipeWire's | LGPL-2.1-or-later | the sound of this PC on Linux |
 | `kscreen-doctor` (libkscreen, KDE Plasma) | GPL-2.0-or-later | run as a separate program for virtual screens: reads and sets the layout of the screens |
 | `bash` | GPL-3.0-or-later | run as a separate program: the guard that brings the physical screens back (virtual screens, Only WFSS) |
+| The sans-serif font of the system (through the Java runtime and fontconfig: usually Noto Sans or DejaVu Sans on Linux) | the licence of that font (Noto: SIL OFL 1.1; DejaVu: Bitstream Vera licence) | drawn into the waiting cells of One each, inside the picture sent; no font file is shipped or copied |
 | Windows: WASAPI, DPAPI, SendInput; macOS: ScreenCaptureKit, Keychain, CoreGraphics | system | sound, the key of the archive, typing |
 
 ## Licence texts

@@ -33,6 +33,8 @@ class ScreenClient(
     private val host: WfssHost,
     val pair: Int,
     private val name: String,
+    /** The code of the pair, the same on both devices: shown while the other one is asked. */
+    private val code: String,
     private val onEvent: (String) -> Unit,
     private val onClosed: () -> Unit
 ) {
@@ -43,6 +45,7 @@ class ScreenClient(
     private var shape: WfssDescriptor? = null
     private var decoder: WfssOpusDecoder? = null
     private var speaker: WfssSpeaker? = null
+    private var sound: SyncedSound? = null
     private var audioChannels = 2
     private var pcm = ShortArray(5760 * 2)
 
@@ -62,7 +65,11 @@ class ScreenClient(
     /** Asks the host for a session with this device (a gesture of the person, section 17.1). */
     fun start() {
         val screen = runCatching { java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.displayMode }.getOrNull()
-        val w = (screen?.width ?: 1920).coerceIn(16, 8192)
+        // The width is let go up to 4096: a PC in One each sends its screens side
+        // by side, and the host takes the smallest wish of all the viewers, so a
+        // narrow wish would blur every screen of the row. The height still
+        // keeps a single screen at the size of this monitor.
+        val w = maxOf((screen?.width ?: 1920), WIDE).coerceIn(16, 8192)
         val h = (screen?.height ?: 1080).coerceIn(16, 8192)
         val h265 = DesktopVideoSink.codecs() and Wfss.codecBit(Wfss.CODEC_H265) != 0
         host.watch(pair, video = true, audio = opt.rxAudio, control = opt.rxControl, h265 = h265, maxWidth = w, maxHeight = h, maxFps = 0)
@@ -85,15 +92,20 @@ class ScreenClient(
                 window = made
                 sink = DesktopVideoSink(made, onEvent)
                 made.open()
-                made.setStatus("screen of $name: only watching")
             }
         }
+        // Also when the window was already open, waiting for a yes: the line under it says what is true now.
+        w.setStatus(if (controlling) "screen of $name: you are controlling" else "screen of $name: only watching")
         w.setControlGranted(controlPossible, controlling)
+        w.setAsking(null)
     }
 
     fun waiting(flows: Int) {
         opened(flows)
         window?.setStatus("waiting for the person on $name to say yes")
+        // The question on the other device shows the code of the pair: the
+        // same code here tells the person there which device is asking.
+        window?.setAsking(code.ifEmpty { null }?.let { name to it })
     }
 
     fun onVideoConfig(e: WfssEvent.VideoConfig) {
@@ -124,24 +136,27 @@ class ScreenClient(
         synchronized(lock) {
             if (decoder != null && audioChannels == e.channels) return
             decoder?.close()
-            speaker?.close()
+            sound?.close() ?: speaker?.close()
             audioChannels = e.channels
             decoder = FfOpusDecoder().takeIf { it.open(48000, e.channels) }
             speaker = JavaSoundSink(onEvent, opt.rxSoundDelay).takeIf { it.open(48000, e.channels) }
+            // Always synchronised with the other devices watching (core/WfssPlayout.kt).
+            sound = speaker?.let { SyncedSound(it, e.channels, 48000, opt.rxSoundDelay) }
             if (decoder == null) onEvent("sound: no Opus decoder here")
             else if (speaker == null) onEvent("sound: the speakers of this PC did not open")
-            else onEvent("sound: received, Opus ${e.bitrate / 1000} kbit/s, ${if (e.channels == 1) "mono" else "stereo"}, ${opt.rxSoundDelay} ms kept ready")
+            else onEvent("sound: received, Opus ${e.bitrate / 1000} kbit/s, ${if (e.channels == 1) "mono" else "stereo"}, in time with the other viewers")
         }
     }
 
     fun onAudioFrame(e: WfssEvent.AudioFrame) {
-        val (d, sp) = synchronized(lock) { decoder to speaker }
-        if (d == null || sp == null || muted) {
+        val arrived = playoutNowUs()
+        val (d, so) = synchronized(lock) { decoder to sound }
+        if (d == null || so == null || muted) {
             e.opus.fill(0)
             return
         }
         val frames = d.decode(e.opus, 0, e.opus.size, pcm)
-        if (frames > 0) sp.write(pcm, frames * audioChannels)
+        if (frames > 0) so.push(e.captureUs, arrived, pcm, frames)
         e.opus.fill(0)
     }
 
@@ -180,16 +195,20 @@ class ScreenClient(
         var s: DesktopVideoSink? = null
         var d: WfssOpusDecoder? = null
         var sp: WfssSpeaker? = null
+        var so: SyncedSound? = null
         synchronized(lock) {
             w = window
             s = sink
             d = decoder
             sp = speaker
+            so = sound
             window = null
             sink = null
             decoder = null
             speaker = null
+            sound = null
         }
+        runCatching { so?.close() }
         runCatching { s?.stop() }
         runCatching { w?.close() }
         runCatching { d?.close() }
@@ -235,3 +254,6 @@ class ScreenClient(
         }
     }
 }
+
+/** The widest picture this PC asks for when watching (One each sends a row of screens). */
+private const val WIDE = 4096

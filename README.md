@@ -29,10 +29,16 @@ This application allows you to send your PC's screen to any device on the same l
 - **Modern Interface**
   A Material You interface built with Jetpack Compose for Desktop.
 
-- **Virtual screens (Linux, KDE Plasma)**
-  The viewers can be a new screen next to yours (Extend), or the only
-  screen (Only WFSS, your screens come back by themselves). No control in
-  these modes.
+- **Virtual screens (Linux: KDE Plasma, GNOME 47 or later)**
+  Share > This PC asks three things: whether the viewers see this screen
+  or new screens of their own; one new screen for everyone or one for each
+  device (up to 4: they travel in one picture and each device shows only
+  its own, placed where you put it the first time); and whether the
+  screens of this PC turn off while watched (they come back by themselves).
+  A map shows every screen by name, with a legend: drag, or use the
+  arrows. No control with new screens; with This screen, a switch right
+  there lets paired devices ask for control. With one for each device every
+  device receives the whole picture, so use it with devices you trust.
 
 ---
 

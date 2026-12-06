@@ -173,7 +173,7 @@ private fun PairedWatchDetail(state: AppState, p: WfssPair) {
         Spacer(Modifier.width(6.dp))
         Text("Watch")
     }
-    Hint("This PC looks for it on the network with probes that only the two devices can make, for up to two minutes.")
+    Hint("This PC looks for it on the network for up to two minutes.")
 }
 
 /** Pairing by typing the code the other device shows. */
@@ -191,10 +191,11 @@ private fun CodeDetail(state: AppState) {
         textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
         modifier = Modifier.width(520.dp)
     )
+    if (state.pairingBlocked) Hint("Stop sharing to pair a device: while the digits are shown the pictures stop for everyone.")
     SwitchSetting("As a guest", "Only for one session; nothing is written on either device.", guest) { guest = it }
     Button(
         onClick = { state.pairWithCode(code, guest) },
-        enabled = code.count { it.isLetterOrDigit() } >= 52 && state.hostReady,
+        enabled = code.count { it.isLetterOrDigit() } >= 52 && state.hostReady && !state.pairingBlocked,
         shape = groupShape(0, 1)
     ) {
         Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -238,7 +239,7 @@ private fun PinDetail(state: AppState) {
         )
         Button(
             onClick = { chosen?.let { state.pairWithPin(it, pin, guest) } },
-            enabled = chosen != null && pin.length == 8 && state.hostReady,
+            enabled = chosen != null && pin.length == 8 && state.hostReady && !state.pairingBlocked,
             shape = groupShape(0, 1)
         ) {
             Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -246,6 +247,7 @@ private fun PinDetail(state: AppState) {
             Text("Pair")
         }
     }
+    if (state.pairingBlocked) Hint("Stop sharing to pair a device: while the digits are shown the pictures stop for everyone.")
     SwitchSetting("As a guest", "Only for one session; nothing is written on either device.", guest) { guest = it }
 }
 
@@ -257,7 +259,7 @@ private fun ClientPairingDetail(state: AppState) {
         "compare" -> {
             PaneTitle("Same six digits on the other device?")
             Text("%06d".format(c.code ?: 0).chunked(3).joinToString(" "), style = MaterialTheme.typography.displaySmall, fontFamily = FontFamily.Monospace)
-            Hint(if (c.pin) "Say yes only if the other device shows exactly these digits." else "With a code the check is already made; the digits are shown to compare all the same.")
+            Hint("Say yes only if the other device shows exactly these digits.")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { state.confirmPairCode(false) }) { Text("They are different") }
                 OutlinedButton(onClick = { state.confirmPairCode(true) }) { Text("They are the same") }
@@ -270,7 +272,13 @@ private fun ClientPairingDetail(state: AppState) {
         }
         else -> {
             PaneTitle(if (c.stage == "waiting") "Waiting for the other device" else "Pairing")
-            Hint(if (c.stage == "waiting") "The pairing starts when the window of the other device is found on this network." else "The other device asks its person; then both screens show six digits.")
+            Hint(
+                when {
+                    c.stage == "waiting" -> "The pairing starts when the window of the other device is found on this network."
+                    c.pin -> "The other device asks its person; then both screens show six digits."
+                    else -> "Say yes on the other device, and you are done. With a code there are no digits to compare: the code itself proves it is that device."
+                }
+            )
             OutlinedButton(onClick = { state.cancelClientPairing() }) { Text("Cancel") }
         }
     }
@@ -301,7 +309,8 @@ private fun HowToWatch(state: AppState) {
         Choice(
             "Sound delay",
             "The sound kept ready before the speakers of this PC. Less: the sound follows the picture more closely, " +
-                "but a busy Wi-Fi makes gaps. From the next time you watch.",
+                "but a busy Wi-Fi makes gaps. Every device watching plays the sound at the same moment; " +
+                "give them the same delay. From the next time you watch.",
             SOUND_DELAYS.map { it to "$it ms" },
             o.rxSoundDelay
         ) { state.update(o.copy(rxSoundDelay = it)) }

@@ -55,7 +55,13 @@ fun main(args: Array<String>) {
             System.err.println(it)
             kotlin.system.exitProcess(2)
         }
-        if (windowed) LinuxDesktop.prepareWindowing("wifi-screen-streaming") else LinuxDesktop.prepareHeadless()
+        if (windowed) {
+            LinuxDesktop.prepareWindowing("wifi-screen-streaming")
+            // The icon in the task bar: a desktop entry named as the application id.
+            LinuxDesktop.installDesktopEntry("wifi-screen-streaming")
+        } else {
+            LinuxDesktop.prepareHeadless()
+        }
     }
 
     val options = try {

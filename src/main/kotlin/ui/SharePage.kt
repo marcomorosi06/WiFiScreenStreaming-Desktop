@@ -149,19 +149,23 @@ private fun ShareList(state: AppState, focus: ShareFocus, onFocus: (ShareFocus) 
     )
 
     Overline("Pair a device")
+    val blocked = state.pairingBlocked
+    if (blocked) Hint("Stop sharing to pair a device: while a code is shown the pictures stop for everyone.")
     ListRow(
         title = "Show a code",
         detail = "the other device types it, or reads it from the screen",
         selected = false,
         onClick = { state.openPairing(pin = false) },
-        leading = { RowIcon(Icons.Rounded.QrCode) }
+        leading = { RowIcon(Icons.Rounded.QrCode) },
+        enabled = !blocked
     )
     ListRow(
         title = "Show a PIN",
         detail = "eight digits; both screens then show the same six",
         selected = false,
         onClick = { state.openPairing(pin = true) },
-        leading = { RowIcon(Icons.Rounded.Pin) }
+        leading = { RowIcon(Icons.Rounded.Pin) },
+        enabled = !blocked
     )
 
     if (state.viewers.isNotEmpty()) {
@@ -206,48 +210,9 @@ private fun ThisPcDetail(state: AppState) {
             FigureTile("Bitrate", "%.1f Mbps".format(s.mbps), s.encoder, Modifier.weight(1f))
         }
     }
-    if (LinuxDesktop.isLinux) {
-        Choice(
-            "Screen for the viewers",
-            when (o.screenMode) {
-                SCREEN_EXTEND -> "a new virtual screen next to this one; no control"
-                SCREEN_ONLY -> "the virtual screen alone: the screens of this PC turn off while someone watches, and come back by themselves; no control"
-                else -> "the screen of this PC, as it is"
-            } + if (o.screenMode != SCREEN_MIRROR) " (KDE Plasma)" else "",
-            listOf(SCREEN_MIRROR to "Mirror", SCREEN_EXTEND to "Extend", SCREEN_ONLY to "Only WFSS"),
-            o.screenMode
-        ) { state.update(o.copy(screenMode = it)) }
-        // The place matters in Extend only: Only WFSS has no screen to be next to.
-        if (o.screenMode == SCREEN_EXTEND) {
-            Choice(
-                "Where the virtual screen goes",
-                null,
-                listOf("left" to "Left", "right" to "Right", "above" to "Above", "below" to "Below"),
-                o.screenSide
-            ) { state.update(o.copy(screenSide = it, screenPlace = "")) }
-            val live = state.screenMap
-            if (live != null) {
-                Hint("Drag the WFSS screen next to another one, then Apply. The picture goes on while it moves.")
-                ScreenMap(live.first, live.second) { x, y -> state.placeVirtual(live.first, x, y) }
-            } else if (!state.running) {
-                androidx.compose.runtime.LaunchedEffect(o.screenMode) { state.refreshScreenPreview() }
-                val physical = state.screenPreview?.filter { it.enabled }.orEmpty()
-                val preview = previewVirtual(physical, o.screenSide, o.screenPlace)
-                if (preview != null) {
-                    Hint("Drag the WFSS screen next to another one, then Apply: it goes there at the next Start. Its size is the one the desktop gives it.")
-                    ScreenMap(physical + preview, PREVIEW_NAME) { x, y -> state.placeVirtual(physical, x, y) }
-                } else if (state.screenPreview == null) {
-                    Hint("The screens of this PC cannot be read here (KDE Plasma with kscreen-doctor is needed).")
-                }
-            }
-        }
-    }
-    if (state.addresses.isNotEmpty()) Hint("Addresses of this PC: " + state.addresses.joinToString("   ") { it.address })
-    FactRow(Icons.Rounded.Shield, "Pairs and keys", "in an archive encrypted with a key kept by ${DesktopArchive.label}")
-    FactRow(Icons.Rounded.Visibility, "Who may watch", "only paired devices, each as you set it: never, ask every time, always")
-    FactRow(Icons.Rounded.Mouse, "Control", if (o.screenMode != SCREEN_MIRROR) "never with a virtual screen" else if (o.input) "may be asked, with a yes and a code every time (not proved on any desktop yet)" else "off (Settings, Access)")
-    FactRow(Icons.Rounded.GraphicEq, "Sound", if (o.audioInternal) "shared with the picture, encrypted" else "off")
-    FactRow(Icons.Rounded.Key, "Discovery", "no announcements: a paired device finds this PC with probes only it can make")
+    if (LinuxDesktop.isLinux) ScreenSetup(state)
+    FactRow(Icons.Rounded.Visibility, "Who may watch", "only your paired devices, each as you set it in Devices")
+    FactRow(Icons.Rounded.GraphicEq, "Sound", if (o.audioInternal) "sent with the picture" else "off (Settings, Sound)")
 }
 
 @Composable

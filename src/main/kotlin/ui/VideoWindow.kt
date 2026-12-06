@@ -158,13 +158,52 @@ class VideoWindow(private val title: String, private val handler: Handler) {
     private val soundButton = Pill("Sound", true)
     private val pictureButton = Pill("Picture", true)
     private val fullButton = Pill("Full screen")
+    private val cellButton = Pill("All screens")
     private var bar: JPanel? = null
     private var full = false
+
+    // One each (core/MosaicView): the cells of the picture, the one that is
+    // this device's (-1 until it is known) and what the person chose
+    // instead (null: the own cell; -1: the whole picture). Swing thread.
+    @Volatile
+    private var cells = 1
+
+    @Volatile
+    private var own = -1
+
+    @Volatile
+    private var choice: Int? = null
+
+    @Volatile
+    private var settling = false
+
+    // The part of the window where the cell is drawn: points outside it are on no screen.
+    @Volatile
+    private var visible: java.awt.geom.Rectangle2D? = null
+    private val settle = Timer(MosaicView.SETTLE_MS.toInt()) { settled() }.apply { isRepeats = false }
+
+    /** The cell drawn now, or -1 for the whole picture. */
+    private val shownCell: Int
+        get() {
+            val k = cells
+            if (k < 2) return -1
+            val c = choice ?: own
+            return if (c in 0 until k) c else -1
+        }
+
+    /** While the other device is asked: its name and the code of the pair, drawn large. */
+    @Volatile
+    private var asking: Pair<String, String>? = null
+
+    fun setAsking(who: Pair<String, String>?) {
+        asking = who
+        SwingUtilities.invokeLater { picture.repaint() }
+    }
 
     // Before the first picture: a turning arc, redrawn only while there is no picture.
     private var waitAngle = 0
     private val waiting = Timer(40) {
-        if (closed || synchronized(imageLock) { front != null || ready != null }) {
+        if (closed || (!settling && synchronized(imageLock) { front != null || ready != null })) {
             (it.source as Timer).stop()
         } else {
             waitAngle = (waitAngle + 9) % 360
@@ -229,11 +268,16 @@ class VideoWindow(private val title: String, private val handler: Handler) {
         }
         fullButton.toolTipText = "F11 while control is off"
         fullButton.addActionListener { toggleFull() }
+        cellButton.isFocusable = false
+        cellButton.isVisible = false
+        cellButton.toolTipText = "The other PC gives every device a screen of its own: this one, another, or all of them"
+        cellButton.addActionListener { nextCell() }
         right.add(Gap())
         right.add(soundButton)
         right.add(pictureButton)
         right.add(controlButton)
         right.add(Gap())
+        right.add(cellButton)
         right.add(fullButton)
 
         val text = JPanel(BorderLayout())
@@ -328,6 +372,7 @@ class VideoWindow(private val title: String, private val handler: Handler) {
         SwingUtilities.invokeLater {
             waiting.stop()
             hideBar.stop()
+            settle.stop()
             if (full) runCatching { frame?.graphicsConfiguration?.device?.fullScreenWindow = null }
         }
         granted = false
@@ -379,6 +424,58 @@ class VideoWindow(private val title: String, private val handler: Handler) {
         }
     }
 
+    /**
+     * The size of the stream (CONFIG), from the decoder: a row of cells is
+     * recognised here, and the own cell is taken once the shape has stayed
+     * the same for a moment (core/MosaicView). Any thread.
+     */
+    fun streamShape(width: Int, height: Int) = SwingUtilities.invokeLater {
+        if (closed) return@invokeLater
+        val k = MosaicView.cellsOf(width, height)
+        cells = k
+        if (own < 0) {
+            // Until the own cell is known, a row is not shown: its cell may still be on its way.
+            settling = k >= 2
+            settle.restart()
+            if (settling && !waiting.isRunning) waiting.start()
+        }
+        refreshCellButton()
+        measure()
+        picture.repaint()
+    }
+
+    private fun settled() {
+        if (own < 0) own = MosaicView.ownCell(cells)
+        settling = false
+        refreshCellButton()
+        measure()
+        picture.repaint()
+    }
+
+    /** The next cell, then the whole picture, then the first cell again. */
+    private fun nextCell() {
+        val k = cells
+        if (k < 2) return
+        val now = shownCell
+        choice = if (now == k - 1) -1 else now + 1
+        refreshCellButton()
+        measure()
+        picture.repaint()
+    }
+
+    private fun refreshCellButton() {
+        val k = cells
+        cellButton.isVisible = k >= 2
+        val c = shownCell
+        cellButton.text = when {
+            c < 0 -> "All $k screens"
+            c == own -> "Your screen (${c + 1} of $k)"
+            else -> "Screen ${c + 1} of $k"
+        }
+        cellButton.isSelected = c >= 0
+        bar?.revalidate()
+    }
+
     private fun measure() {
         val scale = pixelScale()
         areaW = (picture.width * scale).toInt().coerceAtLeast(16)
@@ -396,7 +493,9 @@ class VideoWindow(private val title: String, private val handler: Handler) {
         val turned = rotation % 2 == 1
         val shownW = if (turned) height else width
         val shownH = if (turned) width else height
-        val factor = min(1.0, min(areaW.toDouble() / shownW, areaH.toDouble() / shownH))
+        // With one cell shown, the cell fills the window: the picture is converted wider.
+        val parts = if (shownCell >= 0 && !turned) cells else 1
+        val factor = min(1.0, min(areaW.toDouble() * parts / shownW, areaH.toDouble() / shownH))
         val w = (width * factor).toInt().coerceAtLeast(2) and 1.inv()
         val h = (height * factor).toInt().coerceAtLeast(2) and 1.inv()
         return intArrayOf(w.coerceAtLeast(2), h.coerceAtLeast(2))
@@ -455,6 +554,7 @@ class VideoWindow(private val title: String, private val handler: Handler) {
     private fun place(x: Int, y: Int): Pair<Int, Int>? {
         val inverse = toImage ?: return null
         if (drawnW <= 0 || drawnH <= 0) return null
+        visible?.let { if (!it.contains(x.toDouble(), y.toDouble())) return null }
         val at = inverse.transform(Point2D.Double(x.toDouble(), y.toDouble()), null)
         val px = (at.x / drawnW * 65535).toInt()
         val py = (at.y / drawnH * 65535).toInt()
@@ -567,7 +667,7 @@ class VideoWindow(private val title: String, private val handler: Handler) {
     private inner class Picture : JPanel() {
 
         /** No picture yet: a turning arc and a line of text, in the middle. */
-        fun paintWaiting(g: Graphics) {
+        fun paintWaiting(g: Graphics, line: String = "Waiting for the first picture") {
             val g2 = g.create() as Graphics2D
             try {
                 g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
@@ -580,11 +680,20 @@ class VideoWindow(private val title: String, private val handler: Handler) {
                 g2.drawOval(cx - r, cy - r, 2 * r, 2 * r)
                 g2.color = ViewerLook.accent
                 g2.drawArc(cx - r, cy - r, 2 * r, 2 * r, -waitAngle, 100)
+                val ask = asking
                 g2.font = g2.font.deriveFont(Font.PLAIN, 14f)
-                val line = "Waiting for the first picture"
                 val metrics = g2.fontMetrics
                 g2.color = ViewerLook.muted
-                g2.drawString(line, cx - metrics.stringWidth(line) / 2, cy + r + 30)
+                val text = if (ask != null) "Waiting for a yes on ${ask.first}" else line
+                g2.drawString(text, cx - metrics.stringWidth(text) / 2, cy + r + 30)
+                if (ask != null) {
+                    val hint = "It must show this code:"
+                    g2.drawString(hint, cx - metrics.stringWidth(hint) / 2, cy + r + 62)
+                    g2.font = Font(Font.MONOSPACED, Font.BOLD, 34)
+                    val big = g2.fontMetrics
+                    g2.color = ViewerLook.accent
+                    g2.drawString(ask.second, cx - big.stringWidth(ask.second) / 2, cy + r + 62 + 12 + big.ascent)
+                }
             } finally {
                 g2.dispose()
             }
@@ -605,15 +714,29 @@ class VideoWindow(private val title: String, private val handler: Handler) {
                 }
                 front
             } ?: return paintWaiting(g)
+            if (settling) return paintWaiting(g, "Getting your screen ready")
             val g2 = g.create() as Graphics2D
             try {
                 val scale = pixelScale()
                 val w = image.width / scale
                 val h = image.height / scale
+                val cell = if (rotation % 4 == 0) shownCell else -1
                 val place = AffineTransform()
-                place.translate(width / 2.0, height / 2.0)
-                place.rotate(Math.toRadians(rotation * 90.0))
-                place.translate(-w / 2.0, -h / 2.0)
+                if (cell >= 0) {
+                    // One cell of the row, in the middle; the rest of the picture is not drawn.
+                    val cw = w / cells
+                    val left = width / 2.0 - cw / 2.0
+                    val top = height / 2.0 - h / 2.0
+                    place.translate(left - cell * cw, top)
+                    val shown = java.awt.geom.Rectangle2D.Double(left, top, cw, h)
+                    visible = shown
+                    g2.clip(shown)
+                } else {
+                    visible = null
+                    place.translate(width / 2.0, height / 2.0)
+                    place.rotate(Math.toRadians(rotation * 90.0))
+                    place.translate(-w / 2.0, -h / 2.0)
+                }
                 toImage = runCatching { place.createInverse() }.getOrNull()
                 drawnW = w
                 drawnH = h
@@ -789,6 +912,7 @@ class DesktopVideoSink(
 
     private fun configureLocked(shape: WfssDescriptor) {
         rotation = shape.rotation
+        window.streamShape(shape.width, shape.height)
         if (context != null && codec == shape.codec) {
             // Same codec: the parameter sets travel inside the keyframe and
             // the decoder takes the new size from them.

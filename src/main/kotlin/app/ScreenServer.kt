@@ -42,7 +42,16 @@ class ScreenServer(
     /** The question of Only WFSS; null (no window): no is the answer. */
     private val onScreenConfirm: ScreenConfirmer? = null,
     /** Only WFSS failed: the sharing must end. Null: it is stopped here. */
-    private val onScreenEnd: (() -> Unit)? = null
+    private val onScreenEnd: (() -> Unit)? = null,
+    /** One each: the screens of the desktop and the names of the devices on the virtual ones; empty when none. */
+    private val onEachMap: (List<DisplayOutput>, Map<String, String>) -> Unit = { _, _ -> },
+    /** One each: where the screen of a new device goes; null (no window): it stays on the chosen side. */
+    private val onScreenAsk: ((ScreenAsk) -> Unit)? = null,
+    /** The code of a pair by its id, for the place kept per device. */
+    private val codeOf: (Int) -> String? = { null },
+    /** One each: the place kept for a device key, and keeping one. */
+    private val placeOf: (String) -> Pair<Int, Int>? = { null },
+    private val rememberPlace: (String, Pair<Int, Int>) -> Unit = { _, _ -> }
 ) {
 
     @Volatile
@@ -86,6 +95,18 @@ class ScreenServer(
     var screenMode = SCREEN_MIRROR
         private set
 
+    // One each (app/EachScreens): the mosaic of the virtual screens and their coordinator.
+    @Volatile
+    private var each: EachScreens? = null
+
+    @Volatile
+    private var mosaic: MosaicCapture? = null
+
+    // What this PC declared with the last caps, sent again when the size of the mosaic changes.
+    private var capsVideo = false
+    private var capsAudio = false
+    private var capsControl = false
+
     /** One grant of control: its window of the system and its injector. */
     private class Grant(val viewer: Long, val session: WaylandSession?, val injector: InputInjector)
 
@@ -112,20 +133,10 @@ class ScreenServer(
             onEvent("control is not offered: the lock of the screen cannot be read on this desktop" + if (why.isNotBlank()) " ($why)" else "")
         }
         val controlOffered = wanted && lockKnown
-        host.caps(
-            width = nativeW.coerceAtLeast(16),
-            height = nativeH.coerceAtLeast(16),
-            maxFps = opt.fps.coerceIn(1, 144),
-            maxBps = opt.bitrate.coerceAtLeast(100_000L),
-            video = video,
-            audio = audioOk,
-            control = controlOffered,
-            lockSignal = controlOffered,
-            // Condition 3 of section 31.1: no desktop is proved in the
-            // laboratory yet (section 38.2), so it holds only when the person
-            // turned control on knowing it (Settings > Access).
-            wholeDesktop = controlOffered
-        )
+        capsVideo = video
+        capsAudio = audioOk
+        capsControl = controlOffered
+        announceCaps()
         if (controlOffered) watchLock()
         if (video) host.geometry(listOf(intArrayOf(1, 0, 0, nativeW, nativeH)))
         host.sharing(true)
@@ -135,8 +146,70 @@ class ScreenServer(
         )
     }
 
+    /** What this PC can do, to the host: at the start, and again when the size of the mosaic changes. */
+    private fun announceCaps() {
+        var w = nativeW
+        var h = nativeH
+        var bps = opt.bitrate.coerceAtLeast(100_000L)
+        val m = mosaic
+        if (m != null) {
+            // One each: the hardware H.264 encoders stop at 4096 a side, so
+            // the host is told a picture that fits there and chooses within it
+            // (the encoder scales the mosaic down to it); and every screen of
+            // the row gets the bitrate of one screen.
+            val longest = maxOf(w, h)
+            if (longest > MOSAIC_SIDE) {
+                w = (w.toLong() * MOSAIC_SIDE / longest).toInt() and 1.inv()
+                h = (h.toLong() * MOSAIC_SIDE / longest).toInt() and 1.inv()
+            }
+            bps = (bps * m.cellCount).coerceAtMost(500_000_000L)
+        }
+        host.caps(
+            width = w.coerceAtLeast(16),
+            height = h.coerceAtLeast(16),
+            maxFps = opt.fps.coerceIn(1, 144),
+            maxBps = bps,
+            video = capsVideo,
+            audio = capsAudio,
+            control = capsControl,
+            lockSignal = capsControl,
+            // Condition 3 of section 31.1: no desktop is proved in the
+            // laboratory yet (section 38.2), so it holds only when the person
+            // turned control on knowing it (Settings > Access).
+            wholeDesktop = capsControl
+        )
+    }
+
+    /**
+     * Control turned on or off on the Share page while sharing: the host is
+     * told at once (conditions 3 and 4 of section 31.1 as at the start), and
+     * a grant in course ends when it is turned off. A device already watching
+     * keeps the flows of its session: it can ask once it watches again.
+     */
+    fun setControl(on: Boolean) {
+        if (!isRunning) return
+        val wanted = on && capsVideo && controlPossible() && screenMode == SCREEN_MIRROR
+        val lockKnown = wanted && ScreenLock.state() >= 0
+        if (wanted && !lockKnown) {
+            val why = ScreenLock.reason()
+            onEvent("control is not offered: the lock of the screen cannot be read on this desktop" + if (why.isNotBlank()) " ($why)" else "")
+        }
+        val offered = wanted && lockKnown
+        if (offered == capsControl) return
+        if (!offered) endGrant(-1)
+        capsControl = offered
+        announceCaps()
+        if (offered) watchLock()
+        onEvent(if (offered) "control may be asked from now on (a device already watching asks after watching again)" else "control is no longer offered")
+    }
+
+    @Volatile
+    private var lockWatching = false
+
     /** Tells the host when the screen locks and unlocks, every half second, while sharing. */
     private fun watchLock() {
+        if (lockWatching) return
+        lockWatching = true
         Thread({
             var last = -1
             while (isRunning) {
@@ -152,6 +225,7 @@ class ScreenServer(
                     break
                 }
             }
+            lockWatching = false
         }, "wfss-lock").apply { isDaemon = true }.start()
     }
 
@@ -163,6 +237,7 @@ class ScreenServer(
     private fun prepareVideo(): Boolean {
         if (LinuxDesktop.isLinux) {
             onEvent("capture: ${LinuxDesktop.describe()}")
+            if (isEachMode(opt.screenMode)) prepareEach()?.let { return it }
             // The screen only, for this sharing: control has a session of its
             // own, made for each grant after the yes (section 31.3).
             val portal = (if (opt.screenMode != SCREEN_MIRROR) openVirtual() else null)
@@ -188,12 +263,101 @@ class ScreenServer(
     }
 
     /**
+     * One each: the mosaic, and no portal until a device is admitted. Null
+     * when it is not available here (the monitor is shared as usual then).
+     */
+    private fun prepareEach(): Boolean? {
+        val layout = DisplayLayouts.find() ?: run {
+            onEvent("one each: not available on this desktop yet (KDE Plasma, GNOME 47 or later): mirroring instead")
+            return null
+        }
+        if (layout.outputs() == null) {
+            onEvent("one each: the screens of this PC cannot be read (${layout.label}): mirroring instead")
+            return null
+        }
+        val name = Encoders.find(opt, false, onEvent) ?: run {
+            onEvent("no working H.264 encoder on this machine: no picture can be sent")
+            return false
+        }
+        encoderName = name
+        val m = MosaicCapture(onEvent) { w, h -> mosaicResized(w, h) }
+        val made = try {
+            DesktopVideoSource(opt, Wfss.CODEC_H264, m, name, onEvent)
+        } catch (e: Throwable) {
+            onEvent("capture failed: ${e.message ?: e.javaClass.simpleName}")
+            m.close()
+            return false
+        }
+        mosaic = m
+        each = EachScreens(
+            layout, m, opt.fps, opt.screenSide,
+            running = { isRunning },
+            onEvent = onEvent,
+            onMap = onEachMap,
+            placeOf = placeOf,
+            remember = rememberPlace,
+            ask = onScreenAsk,
+            keyOf = { v -> codeOf(v.pair)?.let { ScreenPlaces.keyOf(it) } },
+            mainKey = { mainChoice },
+            kick = { host.kick(it) },
+            defaultPlace = { parsePlace(opt.screenPlace) },
+            confirmer = onScreenConfirm ?: { _, _, back -> back(); {} },
+            onEnd = onScreenEnd ?: { stop() }
+        )
+        screenMode = opt.screenMode
+        if (isOffMode(opt.screenMode)) each?.setOff(true)
+        nativeW = m.width
+        nativeH = m.height
+        synchronized(lock) { source = made }
+        made.start(sink)
+        made.setPaused(true)
+        onEvent("one each: a screen of its own for every device that watches (at most ${MosaicLayout.MAX_CELLS}), all in one picture; every device receives the whole picture")
+        return true
+    }
+
+    /** The mosaic has another number of cells: the host learns the new size of the picture. */
+    private fun mosaicResized(w: Int, h: Int) {
+        nativeW = w
+        nativeH = h
+        if (!isRunning) return
+        announceCaps()
+        host.geometry(listOf(intArrayOf(1, 0, 0, w, h)))
+        onEvent("one each: the picture is now ${w}x$h (${mosaic?.cellCount ?: 1} screens)")
+    }
+
+    /** One each: a virtual screen dragged on the map, kept for its device. */
+    fun moveEach(screen: String, x: Int, y: Int, outputs: List<DisplayOutput>) {
+        each?.move(screen, x, y, outputs)
+    }
+
+    /** Which screen is the main one, as Options.screenMain; changed by [setMain]. */
+    @Volatile
+    private var mainChoice: String = opt.screenMain
+
+    /**
+     * [screen] becomes the main one (panel and taskbar), while sharing;
+     * [own]: a screen of this PC. Returns the value to keep in
+     * Options.screenMain, or null when nothing is shared on new screens.
+     */
+    fun setMain(screen: String, own: Boolean): String? {
+        val e = each
+        val s = screens
+        val value = when {
+            e != null -> if (own) { e.setMain(null); e.physicalMain(screen); "" } else e.setMain(screen)
+            s != null -> if (own) { s.physicalMain(screen); "" } else { s.becomeMain(); "new" }
+            else -> return null
+        }
+        mainChoice = value
+        return value
+    }
+
+    /**
      * A new virtual screen (extend, only), or null to share a monitor as
      * usual. Nothing of the layout of this PC changes when it fails.
      */
     private fun openVirtual(): WaylandSession? {
         val layout = DisplayLayouts.find() ?: run {
-            onEvent("virtual screen: not available on this desktop yet (KDE Plasma only): mirroring instead")
+            onEvent("virtual screen: not available on this desktop yet (KDE Plasma, GNOME 47 or later): mirroring instead")
             return null
         }
         val before = VirtualScreens.snapshot(layout) ?: run {
@@ -209,7 +373,8 @@ class ScreenServer(
             layout, before, opt.screenSide, parsePlace(opt.screenPlace), size?.first?.toInt() ?: 0, size?.second?.toInt() ?: 0,
             alive = { isRunning && portal.alive }, onEvent = onEvent, onMap = onScreens,
             confirmer = onScreenConfirm ?: { _, _, back -> back(); {} },
-            onEnd = onScreenEnd ?: { stop() }
+            onEnd = onScreenEnd ?: { stop() },
+            main = mainChoice == "new"
         )
         screens = made
         screenMode = SCREEN_EXTEND
@@ -221,8 +386,13 @@ class ScreenServer(
         return portal
     }
 
-    /** One click between extend and only, while sharing. False when a new sharing is needed. */
+    /** One click between extend and only (or each and each-only), while sharing. False when a new sharing is needed. */
     fun setOnly(on: Boolean): Boolean {
+        each?.let {
+            screenMode = if (on) SCREEN_EACH_ONLY else SCREEN_EACH
+            it.setOff(on)
+            return true
+        }
         val s = screens ?: return false
         screenMode = if (on) SCREEN_ONLY else SCREEN_EXTEND
         s.setOnly(on)
@@ -240,6 +410,7 @@ class ScreenServer(
     /** Who is watching: the physical screens stay off only while someone is. */
     fun onViewers(viewers: List<WfssViewer>) {
         screens?.setWatched(viewers.any { it.admitted })
+        each?.onViewers(viewers)
     }
 
     private fun openSource(name: String): WfssVideoSource? = try {
@@ -399,6 +570,12 @@ class ScreenServer(
         // The screens of this PC first, while the virtual one still exists.
         screens?.let { runCatching { it.close() } }
         screens = null
+        // Every virtual screen of One each, before the mosaic stops with the encoder;
+        // a screen still being asked for is let go first.
+        if (each != null) WaylandSession.cancelPending()
+        each?.let { runCatching { it.close() } }
+        each = null
+        mosaic = null
         screenMode = SCREEN_MIRROR
         onScreens(emptyList(), "")
         host.sharing(false)
@@ -460,12 +637,29 @@ private class AudioPump(
         val framer = PcmFramer(2)
         val mono = ShortArray(960)
         val packet = ByteArray(1500)
+        // Sample index of the next frame; the capture instant of each packet
+        // comes from it (core/WfssPlayout.kt, SampleClock), not from the time
+        // the packet leaves the encoder.
         var position = 0L
+        var total = 0L
+        val clock = SampleClock(48000)
+        val catchUp = CaptureCatchUp()
         try {
             while (running) {
                 val samples = capture.read()
                 if (samples == null || samples.isEmpty()) {
                     Thread.sleep(5)
+                    continue
+                }
+                // The raw clock of the host, the clock of the capture instants.
+                val now = WfssHost.nowUs()
+                total += samples.size / 2
+                clock.read(total, now)
+                if (catchUp.skip(clock.backlogUs(total, now))) {
+                    // Sound that waited too long is skipped: a gap in the positions.
+                    samples.fill(0)
+                    framer.wipe()
+                    position = total
                     continue
                 }
                 framer.push(samples) { frame ->
@@ -476,7 +670,7 @@ private class AudioPump(
                         frame
                     }
                     val n = encoder.encode(pcm, packet, 0, packet.size)
-                    if (n > 0) host.audio(epoch.epoch, position, WfssHost.nowUs(), packet.copyOf(n))
+                    if (n > 0) host.audio(epoch.epoch, position, clock.instantUs(position), packet.copyOf(n))
                     position += 960
                 }
                 samples.fill(0)
@@ -500,6 +694,9 @@ private class AudioPump(
         thread = null
     }
 }
+
+/** The longest side of the picture of One each told to the host: where hardware H.264 encoders stop. */
+private const val MOSAIC_SIDE = 4096
 
 /** The NAL units of an access unit in Annex B: what the sink needs to know. */
 object AnnexB {

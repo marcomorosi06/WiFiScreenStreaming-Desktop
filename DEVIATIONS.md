@@ -103,3 +103,70 @@ watches it (Only WFSS). The specification says nothing of either. Control
 is never offered with a virtual screen, so conditions 3 to 9 of section
 31.1 are not at stake. The safeguards that keep a screen on are in
 `platform/VirtualScreens.kt` and in the CHANGELOG.
+
+## 9. One each: one picture for several screens (outside the specification)
+
+Not a change of the protocol. Section 26 gives every viewer of a sharing
+the same picture from one encoder. In One each this program makes a
+virtual screen for every paired device that watches and sends them all in
+that one picture, side by side; the receivers of these two applications
+show only their own part. What the specification does not say, and what
+this means:
+
+- **A convention of the applications, not of WFSS.** Cells of one size,
+  exactly 16:9, in one row, at most 4; a new device gets a cell at the end;
+  a cell never moves while its device watches. The picture carries nothing
+  else (no list of cells, no names): a receiver recognises the row by its
+  shape (`core/MosaicView`), and takes the last cell of the first picture
+  that stays the same for 1.2 s as its own. Two devices let in at the same
+  moment, or a new device given a free cell in the middle of a full row,
+  may take the wrong cell: the person picks the right one by hand. A single
+  monitor of exactly 32:9 looks like a row of two: the receiver can always
+  show the whole picture, and remembers that choice.
+- **Every device receives every screen.** The encryption of WFSS protects
+  the picture on the network, not from the other viewers: each receives the
+  screens of the others and could show them. The Share page says so, and
+  guests are removed in this mode.
+- **The size of the picture changes while sharing** (one cell more or less):
+  the capabilities are sent again to the host, which chooses new values of
+  the encoder and a new configuration, as for a monitor that changes size.
+- **The geometry of section 33.3** given to the host is one rectangle of
+  the size of the picture. It is used only by control, which is never
+  offered in this mode.
+- **The native size told to the host is not the size of the mosaic** when
+  the mosaic is wider than 4096: it is the mosaic scaled to 4096 on its
+  longest side (hardware H.264 encoders stop there), and the encoder scales
+  the mosaic down to the size the host chooses. The ceiling of the bitrate
+  told to the host is the one of the settings times the number of screens.
+- **The size asked for when watching** is up to 4096 wide on this PC and in
+  the Android app (before, the width of the screen), because the host takes
+  the smallest wish of all the viewers. A single screen wider than the
+  screen of the viewer can then come larger than before.
+- **The screens of this PC off in One each** (each-only) follow the rules
+  of Only WFSS (section 8), with a guard for each time they are off.
+
+## 10. Sound in time on every device watching (outside the specification)
+
+WFSS has no exchange that compares the clocks of the two ends (sections 20
+and 21), so the synchronised playback of WFAS v3 (section 10.6) cannot be
+used as written. The two applications do it on their own, on the receiving
+side only, from what every AUDIO datagram already carries (the capture
+instant on the clock of the sharing device):
+
+- **The offset of the clocks** is the smallest (arrival - capture) seen:
+  the smallest of the first 10 s, then moved towards the smallest of each
+  second by at most 500 ppm, as WFAS v3 moves its estimate. It includes the
+  fastest path of the network, which is almost the same for every device
+  of one network: devices on very different paths (a VPN, a slow Wi-Fi
+  repeater) can be a few milliseconds apart.
+- **D** follows WFAS v3: lateness raises it (D + lateness + 5 ms, at most
+  200 ms), 30 s without lateness lower it by 5 ms. Its floor and start are
+  the sound delay of the settings (at least 30 ms). D is per device: a
+  device that had to raise it plays later than the others by the
+  difference until it comes down again. Devices with the same sound delay
+  stay in time.
+- **The time the output takes** to play what it holds is not known exactly
+  on every device (Bluetooth speakers above all): what the output still
+  holds is counted, what the hardware adds after it is not.
+- Nothing changes on the network: a device that does not do this still
+  plays the sound as it arrives.

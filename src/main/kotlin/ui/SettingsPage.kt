@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Lan
@@ -75,7 +76,8 @@ private enum class Section(val label: String, val icon: ImageVector) {
     NETWORK("Network", Icons.Rounded.Lan),
     APPEARANCE("Appearance", Icons.Rounded.Palette),
     WINDOW("Window", Icons.Rounded.DesktopWindows),
-    PRIVACY("Privacy", Icons.Rounded.Shield)
+    PRIVACY("Privacy", Icons.Rounded.Shield),
+    DETAILS("Details", Icons.Rounded.BugReport)
 }
 
 @Composable
@@ -102,7 +104,7 @@ fun SettingsPage(state: AppState) {
             AnimatedContent(section, transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(90)) }, label = "section") { shown ->
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     PaneTitle(shown.label)
-                    if (locked && shown != Section.WINDOW && shown != Section.PRIVACY && shown != Section.APPEARANCE) {
+                    if (locked && shown != Section.WINDOW && shown != Section.PRIVACY && shown != Section.APPEARANCE && shown != Section.DETAILS) {
                         Warning("Sharing is on: stop it to change these settings.")
                     }
                     Spacer(Modifier.height(4.dp))
@@ -114,6 +116,7 @@ fun SettingsPage(state: AppState) {
                         Section.APPEARANCE -> AppearanceSettings(state)
                         Section.WINDOW -> WindowSettings(state)
                         Section.PRIVACY -> PrivacySettings(state)
+                        Section.DETAILS -> DetailsSettings(state)
                     }
                 }
             }
@@ -371,10 +374,20 @@ private fun WindowSettings(state: AppState) {
     }
 }
 
+/**
+ * For those who dig: what this PC is on the network, where its keys are,
+ * and the technical log. Kept out of the Share and Watch pages, which say
+ * only what a person needs (and the event list).
+ */
 @Composable
-private fun PrivacySettings(state: AppState) {
-    var confirm by remember { mutableStateOf(false) }
+private fun DetailsSettings(state: AppState) {
     val o = state.options
+    Group("This PC") {
+        Field("Addresses on the local network", state.addresses.joinToString("   ") { it.address }.ifEmpty { "none right now" }, mono = true)
+        Field("The key of the archive of the pairs", "kept by ${DesktopArchive.label}")
+        Field("How paired devices find this PC", "with probes that only the two devices can make; nothing is announced")
+        Field("Screen", LinuxDesktop.describe())
+    }
     Group("Technical log") {
         SwitchSetting(
             "Write a technical log to the terminal",
@@ -386,6 +399,11 @@ private fun PrivacySettings(state: AppState) {
         ) { state.update(o.copy(debugLog = it)) }
         if (o.debugLog) Warning("The technical log is on.")
     }
+}
+
+@Composable
+private fun PrivacySettings(state: AppState) {
+    var confirm by remember { mutableStateOf(false) }
     Group("What this program stores") {
         Hint("Only these files, readable by your user only. Nothing else is ever written.")
         for (f in state.storedFiles()) {

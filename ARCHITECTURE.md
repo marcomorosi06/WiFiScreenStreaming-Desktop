@@ -69,6 +69,8 @@ line differs), and so is `native/wfss-host`.
 | `WfssInput.kt` | input messages of the viewer, `HidKeys` (virtual keys to USB HID usages, HID usages to evdev, section 33.4) |
 | `WfssLan.kt` | what "local network" means (`Lan`), which interfaces count (`WfssLinks`, `Lan.PHYSICAL`) |
 | `WfssLog.kt` | the technical log (`WfssLog`, `WfssMeter`): off by default, console only, never a file |
+| `WfssMosaic.kt` | `MosaicView`: the receiving side of One each, a convention of the two apps (DEVIATIONS 9): how many cells a picture has, which is the own one, what part to show, and what is kept of it |
+| `WfssPlayout.kt` | Sound in time on every device watching (DEVIATIONS 10): `SyncClock` (offset of the clocks and D, after WFAS v3 10.6), `Playout` (late dropped, early waits, 500 ppm slip), `PlayoutPlayer` (5 ms blocks to the speakers), `SyncedSound` |
 
 ### platform/ (one OS facility per file)
 
@@ -82,8 +84,13 @@ line differs), and so is `native/wfss-host`.
 | `AudioEngine.kt` | - | JNI side of the native audio engine: start, read, stop; on Linux also a named source and creating a null sink |
 | `AudioCable.kt` | `WfssAudioCapture` (CableAudioSource), `VirtualCable` | one output device chosen from a list (a virtual cable, usually) instead of the whole output; the native engine on Linux (a sink's monitor) and Windows (WASAPI loopback of that device), ffmpeg on macOS |
 | `InputInjector.kt` | `InputBackend` (RobotBackend, PortalBackend), `ScreenLock` | applies what the host decided (evdev codes, MOUSE_ABS, discrete scroll), releases stuck keys; reads the lock of the screen |
-| `../ui/ScreenMap.kt` | - | the map of the screens on the Share page: drag and snap of the virtual screen |
-| `VirtualScreens.kt` | `DisplayLayout` (KdeLayout), `VirtualScreens`, `ScreenConfirmer` (the question is drawn by ui/DesktopUI) | Extend and Only WFSS on Linux: the virtual screen of the portal, its place, the physical screens off and always back (guard process, timeout, watchdog) |
+| `../ui/ScreenMap.kt`, `../ui/ScreenPlacing.kt` | - | the map of the screens on the Share page and in the question of One each: every screen named (connector, device, Main), a legend, drag with a preview of the snap, arrows, Undo; the rules (snap, sides, names, a dropped place held until the desktop agrees) apart, without drawing |
+| `../ui/QrCode.kt` | - | the QR code of a pairing window (ZXing core), drawn in memory |
+| `../ui/ScreenSetup.kt` | - | the screen for the viewers on the Share page: what they see, how many, the screens of this PC off, the map |
+| `GnomeLayout.kt` | `GnomeLayout` (gdbus GetCurrentState, read by `GVariantText`; gdctl set, a whole configuration each time, merged with the screens as they are) | The `DisplayLayout` of GNOME 47 and later |
+| `VirtualScreens.kt` | `DisplayLayout` (KdeLayout), `VirtualScreens`, `ScreenConfirmer` (the question is drawn by ui/DesktopUI) | Extend and Only WFSS on Linux: the virtual screen of the portal, its place, the physical screens off and always back (guard process, timeout, watchdog); in a group (One each) one per device, no guard, places computed on the screens as they are now |
+| `ScreensOff.kt` | - | each-only: the physical screens off while a device watches its screen, with the safeguards of Only WFSS (a guard for each time, a question, back by themselves) |
+| `Mosaic.kt` | `ScreenCapture` (MosaicCapture), `MosaicLayout` | One each: the virtual screens of the devices composed side by side into one picture (cells 16:9 in one row, stable places), the waiting and free cells drawn with Java2D |
 | `KeyVault.kt` | `DesktopArchive`, `NativeVault` | the directory of the archive and K_arch: the Secret Service on Linux, the Keychain on macOS, DPAPI on Windows |
 
 Native code in `src/main/native`:
@@ -102,11 +109,13 @@ executable stack, ASLR on Windows, and only the JNI functions exported.
 No native code calls `system()`, `popen()` or a shell.
 The Kotlin side runs two programs of the system, only for virtual screens
 and only from `/usr/bin`, `/bin`, `/usr/local/bin` or
-`/run/current-system/sw/bin`, never through PATH: `kscreen-doctor`, with arguments made of numbers and of names of screens
-that are only letters, digits, `-` and `_` (any other name: nothing is
-changed), and `bash` with a fixed script (the guard of Only WFSS), which
-receives the same `kscreen-doctor` command as arguments, never as text of
-the script.
+`/run/current-system/sw/bin`, never through PATH: `kscreen-doctor` (KDE
+Plasma), or `gdbus` to read and `gdctl` to set (GNOME 47 or later), with
+arguments made of numbers, of names of screens that are only letters,
+digits, `-` and `_` (any other name: nothing is changed) and of the modes
+GNOME itself gave; and `bash` with a fixed script (the guard of Only
+WFSS), which receives the same command as arguments, never as text of the
+script.
 
 ### app/
 
@@ -114,7 +123,8 @@ the script.
 | ---- | -------------- |
 | `Main.kt` | the Linux gate, choice of window / terminal, terminal questions and pairing (`--pair-code`, `--pair-pin`) |
 | `Options.kt` | every setting, command line, `Config` (the only settings file), `DesktopLinks` (which interfaces to listen on), the neutral default name, `cleanName` |
-| `ScreenServer.kt` | this PC as T: capture, encoder at the values of the host, sound, a window of the system and an injector for every grant of control, the lock watch |
+| `ScreenServer.kt` | this PC as T: capture, encoder at the values of the host, sound, a window of the system and an injector for every grant of control, the lock watch; in One each the mosaic, and the capabilities sent again when its size changes |
+| `EachScreens.kt` | One each: a virtual screen for every admitted paired device (made one at a time), its cell, its place kept per device, 15 s of grace, guests removed, the question of where it goes (`ScreenAsk`) |
 | `ScreenClient.kt` | this PC as R: the viewer window, decoders, speakers, the input while control is granted |
 | `AppState.kt` | starts the host on the archive; everything the window shows; answers bound to the question they were given for |
 | `AppDebug.kt` | debug switch of the native audio engine (terminal only) |
@@ -225,6 +235,8 @@ VideoWindow key/mouse (only while CONTROL_STATE is 1) -> WfssHost.input -> TCP 1
 | Data | Where | Lifetime | Seen by |
 | ---- | ----- | -------- | ------- |
 | settings | `config.properties`, owner-only, no date inside (Windows: `%LOCALAPPDATA%`, never the roaming profile) | until changed or erased | this user |
+| places of the screens of the devices (One each) | `screenPlaces` in the settings: a 12 hex digit hash of the code of a pair and a place, at most 16 | until Forget the places, or erased | this user |
+| the pictures of the other screens of a row (One each, both as T and as R) | the mosaic buffer of T; the decoded picture of R, of which only the own cell is drawn | wiped when let go | every viewer of that sharing receives them, encrypted |
 | the archive of WFSS (pairs: keys, chains, permissions, the names given here; the settings of section 6.7) | `archive` in `$XDG_DATA_HOME/wifi-screen-streaming` (macOS: `~/Library/Application Support/wfss/archive`, Windows: `%LOCALAPPDATA%\wfss\archive`), mode 0600, sealed with K_arch | until a pair is removed or everything is erased | this user |
 | K_arch | the Secret Service (Linux), the login Keychain (macOS), `archive.key` sealed by DPAPI (Windows) | until erased | this user, through the keystore |
 | the lock of the archive | `archive.lock` (empty) | kept | - |

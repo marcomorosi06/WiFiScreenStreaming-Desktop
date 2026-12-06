@@ -95,6 +95,12 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
     /** The question of Only WFSS while it is open: seconds, keep, back. */
     var screenKeep by mutableStateOf<Triple<Int, () -> Unit, () -> Unit>?>(null)
 
+    /** One each: the screens of the desktop and the names of the devices on the virtual ones, while sharing. */
+    var eachMap by mutableStateOf<Pair<List<DisplayOutput>, Map<String, String>>?>(null)
+
+    /** One each: where the screens of new devices go, oldest first; the first one is asked. */
+    var screenAsks by mutableStateOf<List<ScreenAsk>>(emptyList())
+
     /** The screens of this PC before Start, for the map (read off the interface thread). */
     var screenPreview by mutableStateOf<List<DisplayOutput>?>(null)
 
@@ -214,8 +220,9 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
                 val b = e.beacon
                 beacons = (beacons.filterNot { it.nonce.contentEquals(b.nonce) } + b).takeLast(8)
             }
+            // WFAS v3: only a PIN has six digits to compare; with a code the code is the proof.
             is WfssEvent.PairCode -> clientPairing = clientPairing?.let {
-                ClientPairing(it.pin, it.guest, "compare", e.code)
+                if (it.pin) ClientPairing(true, it.guest, "compare", e.code) else ClientPairing(false, it.guest, "working")
             } ?: ClientPairing(true, false, "compare", e.code)
             is WfssEvent.Paired -> {
                 say("paired with ${e.name}" + if (e.guest) " (guest, for one session)" else "")
@@ -348,6 +355,7 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
     fun update(next: Options) {
         val before = options
         options = next
+        if (running && next.input != before.input) server?.setControl(next.input)
         if (running && next.screenMode != before.screenMode) changeScreenMode(next.screenMode)
         else if (running && (next.screenSide != before.screenSide || (next.screenPlace.isEmpty() && before.screenPlace.isNotEmpty()))) server?.setSide(next.screenSide)
         DesktopLinks.listenOn = next.listenOn
@@ -397,7 +405,12 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
                 val close: () -> Unit = { post { screenKeep = null } }
                 close
             },
-            onScreenEnd = { post { if (running) stop() } }
+            onScreenEnd = { post { if (running) stop() } },
+            onEachMap = { list, labels -> post { eachMap = if (list.isEmpty()) null else list to labels } },
+            onScreenAsk = { a -> post { screenAsks = screenAsks.filter { it.screen != a.screen } + a } },
+            codeOf = { id -> pairs.firstOrNull { it.id == id && !it.guest }?.code },
+            placeOf = { key -> ScreenPlaces.get(options.screenPlaces, key) },
+            rememberPlace = { key, place -> post { update(options.copy(screenPlaces = ScreenPlaces.with(options.screenPlaces, key, place))) } }
         )
         server = made
         running = true
@@ -418,8 +431,11 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
      */
     private fun changeScreenMode(mode: String) {
         val s = server ?: return
-        val virtualNow = s.screenMode != SCREEN_MIRROR
-        if (virtualNow && mode != SCREEN_MIRROR && s.setOnly(mode == SCREEN_ONLY)) return
+        // The screens of this PC off or on is one click (extend and only, each and
+        // each-only); anything else (mirror, one screen or one each) needs a new sharing.
+        val oneScreen = listOf(SCREEN_EXTEND, SCREEN_ONLY)
+        val same = (s.screenMode in oneScreen && mode in oneScreen) || (isEachMode(s.screenMode) && isEachMode(mode))
+        if (same && s.setOnly(isOffMode(mode))) return
         stop()
         start()
     }
@@ -434,12 +450,55 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
         reader.start()
     }
 
+    /**
+     * The main screen (panel and taskbar) chosen on the map. While sharing:
+     * at once, and kept for the next time (the virtual screen, or the screen
+     * of a device). Before Start: the virtual screen is kept as the choice;
+     * a screen of this PC is made the main one at once, as asked.
+     */
+    fun setMainScreen(name: String, own: Boolean) {
+        val s = server
+        if (running && s != null) {
+            s.setMain(name, own)?.let { update(options.copy(screenMain = it)) }
+            return
+        }
+        if (name == PREVIEW_NAME) {
+            update(options.copy(screenMain = "new"))
+            return
+        }
+        update(options.copy(screenMain = ""))
+        Thread({
+            val layout = DisplayLayouts.find()
+            if (layout != null && !layout.setMain(name)) post { say("main screen: not changed: ${layout.lastError.ifEmpty { "the change was refused" }}") }
+            val list = layout?.outputs()
+            post { screenPreview = list }
+        }, "wfss-screens-main").apply { isDaemon = true }.start()
+    }
+
     /** Dropped on the map and applied: kept (relative to the main screen), and set now while sharing. */
     fun placeVirtual(outputs: List<DisplayOutput>, x: Int, y: Int) {
         val main = mainOf(outputs.filter { it.name != PREVIEW_NAME && it.name != (screenMap?.second ?: "") }) ?: return
         val place = (x - main.x).toString() + "," + (y - main.y)
         update(options.copy(screenPlace = place))
         if (running) server?.moveVirtual(x, y)
+    }
+
+    /** One each: a virtual screen dropped on the map of the Share page, kept for its device. */
+    fun placeEach(outputs: List<DisplayOutput>, screen: String, x: Int, y: Int) {
+        server?.moveEach(screen, x, y, outputs)
+    }
+
+    /**
+     * The answer to where the screen of a device goes: the place dropped on
+     * the map, where it is now (keep), or nothing (asked again next time).
+     * Reading the screens runs a program: never on the interface thread.
+     */
+    fun answerScreenAsk(a: ScreenAsk, place: Pair<Int, Int>?, keep: Boolean) {
+        screenAsks = screenAsks.filter { it !== a }
+        if (place == null && !keep) return
+        Thread({
+            runCatching { if (place != null) a.place(place.first, place.second) else a.keep() }
+        }, "wfss-each-place").apply { isDaemon = true }.start()
     }
 
     /** Dropped on the map: x, y of the virtual screen, logical pixels. */
@@ -450,6 +509,8 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
     fun stop() {
         server?.stop()
         screenMap = null
+        eachMap = null
+        screenAsks = emptyList()
         server = null
         running = false
         stats = null
@@ -457,8 +518,19 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
         viewers = emptyList()
     }
 
+    /**
+     * Pairing waits for the sharing to stop: while it is open the pictures
+     * stop for every viewer (section 24.4), and the window of the app may be
+     * on a screen they receive, where nothing could be reached any more.
+     */
+    val pairingBlocked: Boolean get() = running
+
     /** Opens the pairing window of WFAS v3: a code (and QR) or a PIN, 120 s, one pairing. */
     fun openPairing(pin: Boolean) {
+        if (pairingBlocked) {
+            say("pairing: stop sharing first")
+            return
+        }
         host?.openWindow(pin) ?: say("pairing needs WFSS: ${hostError ?: "not ready"}")
     }
 
@@ -520,6 +592,7 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
     }
 
     fun pairWithPin(beacon: WfssBeacon, pin: String, guest: Boolean, replaces: Int = -1) {
+        if (pairingBlocked) return say("pairing: stop sharing first")
         val h = host ?: return
         if (h.pairWithPin(pin, beacon, guest, replaces)) {
             clientPairing = ClientPairing(true, guest, "working")
@@ -528,6 +601,7 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
     }
 
     fun pairWithCode(code: String, guest: Boolean, replaces: Int = -1) {
+        if (pairingBlocked) return say("pairing: stop sharing first")
         val h = host ?: return
         h.pairWithCode(code.trim(), guest, replaces)
         clientPairing = ClientPairing(false, guest, "waiting")
@@ -550,7 +624,8 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
         val h = host ?: return
         if (watching != null) return
         val name = pairs.firstOrNull { it.id == pair }?.name ?: "device"
-        val made = ScreenClient(options, h, pair, name, onEvent = { m -> post { say(m) } }, onClosed = { post { endWatch() } })
+        val code = pairs.firstOrNull { it.id == pair }?.code.orEmpty()
+        val made = ScreenClient(options, h, pair, name, code, onEvent = { m -> post { say(m) } }, onClosed = { post { endWatch() } })
         client = made
         watching = pair
         watchStatus = "looking for $name"

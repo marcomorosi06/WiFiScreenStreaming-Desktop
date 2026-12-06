@@ -58,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
@@ -207,6 +208,7 @@ fun ListRow(
     onClick: () -> Unit,
     leading: @Composable () -> Unit,
     monoDetail: Boolean = false,
+    enabled: Boolean = true,
     trailing: @Composable RowScope.() -> Unit = {}
 ) {
     val back by animateColorAsState(
@@ -215,7 +217,8 @@ fun ListRow(
         label = "row"
     )
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(back).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(back).clickable(enabled = enabled, onClick = onClick)
+            .graphicsLayer { alpha = if (enabled) 1f else 0.38f }.padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         leading()

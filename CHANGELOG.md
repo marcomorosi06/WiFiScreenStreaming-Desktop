@@ -143,8 +143,242 @@ All notable changes to WiFi Screen Streaming (Desktop).
 - Native: `nativeOpenVirtual` in `wfss_wayland.c` (no input, persist mode
   0, no restore token; refused when the portal has no source type 4).
 
+### One each: a screen of its own for every device (Linux, KDE Plasma)
+
+- Share > This PC > Screen for the viewers > One each (`--screen each`):
+  every paired device that watches gets a new virtual screen of its own,
+  next to the screens of this PC, up to 4. Start asks the desktop for
+  nothing; the screen of a device is made when it is let in (its yes, or
+  permission Always), and kept with its windows for 15 s after it stops
+  watching, so that it finds them again if it comes back.
+- No change of the protocol: WFSS sends one picture to every viewer
+  (section 26), so the screens travel together in one picture, side by
+  side (the mosaic, `platform/Mosaic.kt`): cells of one size, exactly 16:9,
+  in one row. A new device always gets a cell at the end, and a cell never
+  moves while its device watches (a cell let go stays free until every cell
+  after it is free), so each receiver knows its own (core/MosaicView, the
+  same in the Android app) and shows only that one. A receiver that knows
+  nothing of this shows the whole row. The size of the picture changes with
+  the number of screens: the host is told again (caps) and chooses new
+  values for the encoder.
+- While its screen is being made, the cell of a device shows "Getting your
+  screen ready" with the turning shape of the app (drawn with Java2D, no
+  name in it); a free cell is drawn as an empty frame.
+- The first time a device watches, a question shows the map with its new
+  screen highlighted: drag it, then Keep this place; the place is kept for
+  that device only (`screenPlaces` in the settings, by the first 12 hex
+  digits of a SHA-256 of the code of the pair: nothing that names it; at
+  most 16 devices; Forget the places on the Share page). Not now asks again
+  next time. A new screen goes on the chosen side, past the screens already
+  there.
+- The map of the Share page shows every screen of the devices with their
+  names; any of them can be dragged and applied, and the place is kept for
+  its device.
+- Guests are removed at once: they would see the screens of the others.
+  Control is never offered. The Share page says that every device receives
+  the whole picture, the screens of the others included.
+- Stop closes every portal session (the desktop removes the screens) and
+  puts the screens of this PC back where they were before the first one.
+- Watching a PC in One each (this PC as receiver): the own cell is shown,
+  found once the shape of the picture stays the same for 1.2 s (until then
+  "Getting your screen ready"); a button of the bar goes to another cell,
+  or to all of them.
+- `VirtualScreens` has a group mode (no guard, no question, places
+  computed on the screens as they are now, the other virtual screens of
+  the group included). Switching between Extend and Only WFSS still keeps
+  the sharing; any change to or from One each starts it again.
+
+### New screens: sharper picture, a clearer map, simpler settings
+
+- Sharper picture in One each. The host takes the smallest size that the
+  viewers ask for, and the viewers asked for the width of their own screen,
+  so a row of two screens arrived at half its size and was blown up. Now
+  this PC, when it watches, asks for up to 4096 pixels of width (the height
+  is still that of its monitor), and so does the Android app. The size told
+  to the host for the mosaic is kept within 4096 a side, where hardware
+  H.264 encoders stop (before, three or four screens asked the encoder for
+  more and it did not open), and the ceiling of the bitrate grows with the
+  number of screens. Two devices get the full 1920 x 1080 of their screen;
+  three or four share 4096 pixels of width.
+- The map of the screens, rewritten: every box says what it is (the screens
+  of this PC by their connector, "HDMI 1", "DisplayPort 2", "Built-in
+  screen", with their size and "Main"; a new screen by the device it is
+  for, in a colour of its own) and a legend under the map says it again; no
+  more numbers. While dragged, a dashed frame shows where the screen will
+  snap; it moves when dropped, with no Apply, and arrows put the chosen
+  screen on a side of the main screen; Undo for 10 s. A dropped screen
+  stays where it was dropped until the desktop reports it there. Updates
+  from the desktop no longer interrupt a drag (before, every new reading
+  of the screens restarted the gesture and reset the map), and the frame
+  of the map stays still while dragging, then glides.
+- Share > This PC: the screen for the viewers is three questions instead
+  of a row of modes: what they see (This screen, or New screens, two cards
+  with a drawing), how many (one for everyone, one for each device), and a
+  switch to turn the screens of this PC off while watched. Then the map,
+  live while sharing or as it will be at Start.
+- The screens of this PC can be turned off in One each too (each-only,
+  `--screen each-only`), with the safeguards of Only WFSS
+  (`platform/ScreensOff.kt`): only while a device watches its screen and a
+  guard runs; a question to keep it, back after 15 s without a yes, after
+  3 s with nobody watching, when the screens of the devices are gone, on
+  Stop and on exit; every return not asked for ends the sharing. When they
+  come back the screens of the devices are placed again one at a time. The
+  switch works while sharing, without a new sharing; each-only is never
+  saved as the mode to start with.
+- One each: a device seen for the first time goes where the map before
+  Start put the new screen (`screenPlace`), else on the chosen side.
+- Share > This PC > This screen: a switch lets paired devices ask to
+  control this PC (the same setting as Settings > Control of this PC, with
+  the same warning before it turns on). It takes effect while sharing: the
+  host is told at once, a grant in course ends when it is turned off, and a
+  device already watching can ask once it watches again. Shown only with
+  This screen: control is never offered with new screens.
+
+### Pairing with a QR code, and a quieter window
+
+- The pairing window with a code shows its QR code (ZXing core, drawn in
+  memory as rounded modules on a light card, never saved): a phone scans
+  it from Receive > With a code > Scan. The code is still shown, and can
+  be selected and copied, for a PC that types it.
+- Pairing with a code (typed or scanned): no six digits to compare any
+  more. In WFAS v3 only a PIN has digits to compare; with a code the code
+  itself is the proof, and the side of the window is not given the digits
+  at all, so the device that typed or scanned showed digits that could not
+  be found on the other screen. Now it says to answer yes on the other
+  device, and the question there says why there is nothing to compare.
+- Share and Watch say only what a person needs: the addresses of this PC,
+  where the key of the archive is kept, how devices find this PC and the
+  route of the screen moved to Settings > Details, with the technical log.
+  The event list stays under each page, and its lines can now be selected
+  with the mouse and copied. A line about photos of the code left the
+  pairing window.
+
+### The picture stopping for a moment with the screens of this PC off
+
+- With the screens of this PC off (Only WFSS, and One each with them off)
+  the safeguard read the screens with `kscreen-doctor -j` every second to
+  check that the virtual screen was still there: a new Qt program and a
+  query of the configuration of KWin each time, which can make the
+  compositor skip frames (seen as the picture stopping for about two
+  seconds, often, also over USB tethering). Now the check of every second
+  is the portal session and its stream (a stream that failed or ended
+  counts as gone, `WaylandSession.lost`), and the screens are read only as
+  a backstop every 30 s. The other safeguards are unchanged.
+
+### Dialogs
+
+- The dark veil behind a dialog no longer lights up when the mouse goes
+  over it (it was clickable with the hover highlight of a button).
+
+### The icon in the task bar
+
+- On Wayland the task bar showed a generic icon: the desktop finds the
+  icon through the application id of the window (`wifi-screen-streaming`)
+  in a desktop entry of the same name, and there was none. The app now
+  writes `~/.local/share/applications/wifi-screen-streaming.desktop`
+  (hidden from the menus, NoDisplay) and its icon in
+  `~/.local/share/icons/hicolor/256x256/apps/`, in the folders of the
+  user (XDG_DATA_HOME), only when they are missing or different. Also for
+  a run from the sources.
+
+### The QR code of the pairing window
+
+- Release builds (ProGuard): ZXing is kept whole. The shrinker could
+  unbox its enums, which it reads with Enum.valueOf, and the QR code did
+  not appear, without a word.
+- When a QR code cannot be made, the window says so in red ("type the code
+  instead") instead of leaving an empty place.
+
+### New screens on GNOME too
+
+- Extend, Only WFSS, One for each device, the map, the main screen with
+  the taskbar and the screens of this PC turned off now work on GNOME 47
+  and later (Wayland) as on KDE Plasma: `platform/GnomeLayout.kt` reads the
+  screens with `gdbus` (org.gnome.Mutter.DisplayConfig.GetCurrentState)
+  and sets them with `gdctl set`, keeping the mode, scale and rotation of
+  every screen. GNOME calls the new screens Meta-0, Meta-1, ...
+- No new dependency: both programs come with GNOME, and are run only from
+  system directories, never through PATH. Other desktops stay greyed out.
+- Not tried on a real GNOME yet.
+
+### Pairing waits for the sharing to stop
+
+- While this PC shares its screen, Show a code, Show a PIN and pairing
+  from the Watch page are greyed out, with "Stop sharing to pair a
+  device". While a code is shown the pictures stop for every viewer
+  (section 24.4, as written), and with new screens the window of the app
+  may be on one of them, where nothing could be reached any more.
+
+### The main screen, with the taskbar
+
+- On the Share page, with New screens, "Main screen, with the taskbar":
+  any screen of this PC, the viewers' screen, or (One for each device) the
+  screen of any paired device, also before it ever watched, can be made
+  the main one of the desktop (KDE Plasma: `kscreen-doctor output.NAME.priority.1`). While
+  sharing it changes at once; the choice is kept for the next time (the
+  new screen of Extend and Only WFSS, or the screen of a device in One
+  each, by the same hash as its place). Before Start, a screen of this PC
+  is made the main one at once.
+- The choices follow the desktop: what is ticked is the main screen the
+  desktop has now, the same as the "Main" on the map. Only the devices
+  watching now are listed; one chosen before is named in a line under
+  the list until it watches again.
+- A new screen that the desktop makes the main one by itself, without
+  being asked, gives it back to the main screen of this PC.
+- Desktops other than KDE Plasma: New screens and everything under it are
+  greyed out ("Only on KDE Plasma for now"), and a mode kept from KDE shows
+  as This screen (`DisplayLayouts.supported`).
+- Moving a screen no longer sends the priorities of the screens again, so
+  a move never changes which screen is the main one; the places are still
+  kept relative to the main screen of this PC.
+- When the sharing stops, the screens of this PC are put back as they
+  were, the main one too (as before). With the screens of this PC off and
+  back again, the chosen screen is made the main one again.
+
+### Watching: the code of the pair while the other device is asked
+
+- While the person on the other device is asked, the window of the
+  screen shows the code of the pair, large: the question there shows the
+  same code, so they can tell which device is asking.
+- The line under the window no longer keeps saying "waiting for the
+  person ... to say yes" once the other device said yes.
+- Technical log: when this PC closes a session because a picture or sound
+  datagram failed the checks of sections 24.5 and 25, a line says so (new
+  notice 11 of the native host, `MEDIA_REFUSED`, local API only: nothing
+  changes on the network). A "protocol error" without it comes from a
+  record of the control channel.
+
+### Sound in time on every device watching
+
+- The sound received is always played in sync with the other devices
+  watching the same sharing, so that two phones and a PC in one room do not
+  echo each other. It follows the synchronised playback of WFAS v3 (section
+  10.6) and the playout of WiFi Audio Streaming, inside the application:
+  nothing new travels on the network (DEVIATIONS 10). New shared module
+  `core/WfssPlayout.kt` (`SyncClock`, `Playout`, `PlayoutPlayer`,
+  `SyncedSound`): late sound is dropped, early sound waits, small drifts
+  are corrected by one sample in 2000, jumps glide over 2 ms. The sound
+  delay of the settings is now the smallest delay of the sync.
+
+### Sound sent: no crackles, less delay
+
+- The capture instant of every AUDIO packet is now the instant its first
+  sample was captured (section 25.1: the same clock as the video), worked
+  out from the samples read (`SampleClock` in `core/WfssPlayout.kt`). Before
+  it was the moment the packet left the encoder, which comes in bursts: the
+  receivers in sync dropped or delayed the sound by 20-40 ms at a time,
+  heard as crackles, and the sound drifted from the picture.
+- Sound that waited more than 80 ms in the capture (the sending thread held
+  up) is skipped down to 25 ms (`CaptureCatchUp`), instead of keeping that
+  delay for the whole sharing. The positions keep a gap there.
+
 ### Licences and dependencies
 
+- Added: ZXing core 3.5.3 (Apache-2.0), for the QR code of the pairing
+  window (THIRD_PARTY_NOTICES; its text is `Apache-2.0.txt`).
+- One each: the text of the waiting cells is drawn with the sans-serif
+  font of the system (through the Java runtime and fontconfig); no font is
+  shipped (THIRD_PARTY_NOTICES, "Used from the system"). No new library.
 - Virtual screens: `kscreen-doctor` (libkscreen, GPL-2.0-or-later) and
   `bash` (GPL-3.0-or-later) are run as separate programs of the system,
   not linked and not shipped (THIRD_PARTY_NOTICES, "Used from the system").
@@ -163,4 +397,6 @@ All notable changes to WiFi Screen Streaming (Desktop).
   isolated (sections 36, 37), no locked memory, dumpable again while a
   portal session opens (xdg-desktop-portal reads /proc/<pid>/root), no
   kernel timestamps,
-  IPv4 only, no suspension inhibitor, control on desktops not yet proved.
+  IPv4 only, no suspension inhibitor, control on desktops not yet proved,
+  virtual screens and One each (outside the specification, no change of
+  the protocol).
