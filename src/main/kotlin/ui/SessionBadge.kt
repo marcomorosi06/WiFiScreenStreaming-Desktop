@@ -139,15 +139,37 @@ class SessionBadge(private val onStop: () -> Unit) {
                 }
             }
         }
-        // The window keeps the size of the open pill: the pill grows and
-        // shrinks inside it, and the transparent rest lets the clicks through.
         made.size = java.awt.Dimension(PILL_WIDTH, PILL_HEIGHT)
         return made
     }
 
-    /** Folds the pill into the small button at the top, or opens it again (animated by the pill). */
+    private var resize: javax.swing.Timer? = null
+
+    /**
+     * Folds the pill into the small button at the top, or opens it again.
+     * The transparent part of a window still takes the clicks, so the window
+     * is only as large as what it shows: folding, it shrinks once the pill
+     * has (the animation inside runs first); opening, it grows first and the
+     * pill then opens inside it. Both stay centred at the top.
+     */
     private fun fold(fold: Boolean) {
-        small = fold
+        resize?.stop()
+        if (fold) {
+            small = true
+            resize = javax.swing.Timer(FOLD_MS) {
+                if (small) {
+                    window?.size = java.awt.Dimension(DOT_WIDTH, DOT_HEIGHT)
+                    place()
+                }
+            }.apply {
+                isRepeats = false
+                start()
+            }
+        } else {
+            window?.size = java.awt.Dimension(PILL_WIDTH, PILL_HEIGHT)
+            place()
+            small = false
+        }
     }
 
     /** Where Compose cannot make the pill: the same words on a red bar. */
@@ -182,7 +204,8 @@ class SessionBadge(private val onStop: () -> Unit) {
         val config = made.graphicsConfiguration ?: return
         val bounds = config.bounds
         val insets = runCatching { java.awt.Toolkit.getDefaultToolkit().getScreenInsets(config) }.getOrNull()
-        val top = bounds.y + (insets?.top ?: 0) + 8
+        // The margin from the top is drawn by the pill itself (8 open, 2 folded).
+        val top = bounds.y + (insets?.top ?: 0)
         made.setLocation(bounds.x + (bounds.width - made.width) / 2, top)
     }
 
@@ -193,6 +216,8 @@ class SessionBadge(private val onStop: () -> Unit) {
             if (id != 0) runCatching { WaylandNative.nativeCloseNotification(id) }
             return
         }
+        resize?.stop()
+        resize = null
         window?.isVisible = false
         window?.dispose()
         window = null
@@ -205,6 +230,11 @@ class SessionBadge(private val onStop: () -> Unit) {
         /** The window around the pill: the pill is centred in it, the rest is transparent. */
         private const val PILL_WIDTH = 440
         private const val PILL_HEIGHT = 64
+
+        /** The window around the folded button, and how long the folding takes before it shrinks. */
+        private const val DOT_WIDTH = 56
+        private const val DOT_HEIGHT = 52
+        private const val FOLD_MS = 450
 
         /** The program icon with a red dot: the tray says a session is running. */
         fun badged(images: List<Image>): List<Image> = images.map { source ->
@@ -255,12 +285,18 @@ private fun BadgePill(
         androidx.compose.animation.core.spring(stiffness = 500f),
         label = "badge ink"
     )
+    // Folded, it goes up close to the edge of the screen, on the same spring.
+    val above by androidx.compose.animation.core.animateDpAsState(
+        if (small) 2.dp else 8.dp,
+        androidx.compose.animation.core.spring(dampingRatio = 0.75f, stiffness = 500f),
+        label = "badge margin"
+    )
     Surface(
         shape = CircleShape,
         color = container,
         contentColor = content,
         shadowElevation = 4.dp,
-        modifier = Modifier.padding(top = 8.dp).widthIn(max = 420.dp)
+        modifier = Modifier.padding(top = above).widthIn(max = 420.dp)
     ) {
         Row(
             Modifier

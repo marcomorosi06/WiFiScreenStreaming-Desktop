@@ -280,8 +280,10 @@ All notable changes to WiFi Screen Streaming (Desktop).
   a click opens it again. Each session starts with it open. Folding and
   opening are animated: one shape that shrinks and grows on a spring, the
   words and buttons sliding in and out, the colour following. The window
-  keeps the size of the open pill; its transparent rest lets the clicks
-  through.
+  is only as large as what it shows (its transparent part would still take
+  the clicks): folding, it shrinks after the animation; opening, it grows
+  before it. Folded, the button also moves up, 2 dp from the top edge
+  of the screen instead of 8.
 
 ### Building, and the badge on Windows and macOS
 
