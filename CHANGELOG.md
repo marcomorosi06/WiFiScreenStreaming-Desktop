@@ -265,6 +265,20 @@ All notable changes to WiFi Screen Streaming (Desktop).
   counts as gone, `WaylandSession.lost`), and the screens are read only as
   a backstop every 30 s. The other safeguards are unchanged.
 
+### Windows capture, and a smaller badge
+
+- Windows, GDI capture (gdigrab): a read refused for a moment (frequent in
+  a virtual machine) left the grabber empty for good, and the sharing sent
+  only its first picture ("the capture ended"). After three empty reads
+  the grabber is started again; only five restarts within 10 s end the
+  capture.
+- Windows, Desktop Duplication (ddagrab): where it cannot open (no
+  Direct3D 11 card: virtual machines, remote desktop) the GDI capture is
+  used instead of no picture at all, and the capture label says so.
+- The badge is smaller (one line: who and what, Stop, and a button to
+  fold it) and folds into a small round button at the top of the screen;
+  a click opens it again. Each session starts with it open.
+
 ### Building, and the badge on Windows and macOS
 
 - `BUILDING.md`: how to build on Linux, Windows and macOS step by step,

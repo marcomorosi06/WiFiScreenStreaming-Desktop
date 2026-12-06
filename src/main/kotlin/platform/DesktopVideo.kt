@@ -146,10 +146,33 @@ class GrabberCapture private constructor(
     private var lastView: CapturedFrame? = null
     private var closed = false
 
+    // A read that fails once (gdigrab: a copy of the screen refused for a
+    // moment, frequent in a virtual machine) leaves the decoder of the
+    // grabber drained, and every later read empty: the grabber is started
+    // again. Only many restarts in a short time end the capture.
+    private var misses = 0
+    private val restarts = ArrayDeque<Long>()
+
     override fun grab(timeoutMs: Int): CapturedFrame? {
         if (closed) throw IllegalStateException("the capture was closed")
         lastView = null
-        val frame = grabber.grabImage() ?: throw IllegalStateException("the capture ended")
+        val frame = grabber.grabImage()
+        if (frame == null) {
+            if (++misses < MISSES_BEFORE_RESTART) return null
+            misses = 0
+            val now = System.nanoTime() / 1_000_000L
+            while (restarts.isNotEmpty() && now - restarts.first() > RESTART_WINDOW_MS) restarts.removeFirst()
+            if (restarts.size >= MAX_RESTARTS) throw IllegalStateException("the capture ended")
+            restarts.addLast(now)
+            WfssLog.d("tx-capture") { "$label: no picture from the grabber, started again" }
+            try {
+                grabber.restart()
+            } catch (e: Exception) {
+                throw IllegalStateException("the capture ended: ${e.message}")
+            }
+            return null
+        }
+        misses = 0
         last = frame
         val buffer = frame.image?.getOrNull(0) as? ByteBuffer ?: return null
         if (frame.imageWidth <= 0 || frame.imageHeight <= 0) return null
@@ -181,15 +204,34 @@ class GrabberCapture private constructor(
     }
 
     companion object {
+        private const val MISSES_BEFORE_RESTART = 3
+        private const val MAX_RESTARTS = 5
+        private const val RESTART_WINDOW_MS = 10_000L
 
         fun open(opt: Options): GrabberCapture {
+            val windows = System.getProperty("os.name", "").lowercase().contains("win")
+            if (windows && opt.dda) {
+                // Desktop Duplication needs a Direct3D 11 card: in a virtual
+                // machine or over remote desktop there is none, and GDI is used.
+                try {
+                    return openWith(opt, dda = true)
+                } catch (e: Exception) {
+                    WfssLog.d("tx-capture") { "Desktop Duplication did not open: ${e.message}" }
+                    val gdi = openWith(opt, dda = false)
+                    return GrabberCapture(gdi.grabber, gdi.label + " (Desktop Duplication not available here)")
+                }
+            }
+            return openWith(opt, dda = false)
+        }
+
+        private fun openWith(opt: Options, dda: Boolean): GrabberCapture {
             if (LinuxDesktop.isLinux) {
                 throw IllegalStateException("on Linux the screen is only captured through the Wayland desktop portal")
             }
             val os = System.getProperty("os.name", "").lowercase()
             val fps = opt.fps.coerceIn(1, 240)
             val (grabber, label) = when {
-                os.contains("win") && opt.dda -> FFmpegFrameGrabber(
+                os.contains("win") && dda -> FFmpegFrameGrabber(
                     "ddagrab=output_idx=${opt.display.coerceIn(0, 15)}:framerate=$fps:draw_mouse=1,hwdownload,format=bgra"
                 ).also { it.format = "lavfi" } to "Windows, ddagrab display ${opt.display}"
 
@@ -220,7 +262,12 @@ class GrabberCapture private constructor(
             }
             grabber.pixelFormat = avutil.AV_PIX_FMT_BGRA
             grabber.frameRate = fps.toDouble()
-            grabber.start()
+            try {
+                grabber.start()
+            } catch (e: Exception) {
+                runCatching { grabber.release() }
+                throw e
+            }
             if (grabber.imageWidth <= 0 || grabber.imageHeight <= 0) {
                 runCatching { grabber.release() }
                 throw IllegalStateException("the capture gives a size of ${grabber.imageWidth}x${grabber.imageHeight}")

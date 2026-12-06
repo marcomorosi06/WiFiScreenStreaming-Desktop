@@ -15,18 +15,18 @@
  * limitations under the Licence.
  */
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Visibility
@@ -91,6 +91,8 @@ class SessionBadge(private val onStop: () -> Unit) {
     private var who by mutableStateOf("")
     private var controlled by mutableStateOf(false)
     private var scheme by mutableStateOf<ColorScheme?>(null)
+    // Folded into a small round button at the top; kept while the session lasts.
+    private var small by mutableStateOf(false)
 
     /** Shows who is watching, and whether they control this PC. Call on the Swing thread. */
     fun show(who: String, controlled: Boolean, scheme: ColorScheme) {
@@ -132,12 +134,27 @@ class SessionBadge(private val onStop: () -> Unit) {
             val colors = scheme ?: return@setContent
             MaterialTheme(colorScheme = colors) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    BadgePill(who, controlled, onStop)
+                    if (small) {
+                        BadgeDot(controlled) { fold(false) }
+                    } else {
+                        BadgePill(who, controlled, onStop) { fold(true) }
+                    }
                 }
             }
         }
-        made.size = java.awt.Dimension(PILL_WIDTH, PILL_HEIGHT)
+        made.size = sizeNow()
         return made
+    }
+
+    private fun sizeNow() = if (small) java.awt.Dimension(DOT_SIZE, DOT_SIZE) else java.awt.Dimension(PILL_WIDTH, PILL_HEIGHT)
+
+    /** Folds the pill into the small button at the top, or opens it again. */
+    private fun fold(fold: Boolean) {
+        small = fold
+        SwingUtilities.invokeLater {
+            window?.size = sizeNow()
+            place()
+        }
     }
 
     /** Where Compose cannot make the pill: the same words on a red bar. */
@@ -187,12 +204,15 @@ class SessionBadge(private val onStop: () -> Unit) {
         window?.dispose()
         window = null
         label = null
+        // The next session starts open again.
+        small = false
     }
 
     companion object {
         /** The window around the pill: the pill is centred in it, the rest is transparent. */
-        private const val PILL_WIDTH = 520
-        private const val PILL_HEIGHT = 84
+        private const val PILL_WIDTH = 440
+        private const val PILL_HEIGHT = 64
+        private const val DOT_SIZE = 52
 
         /** The program icon with a red dot: the tray says a session is running. */
         fun badged(images: List<Image>): List<Image> = images.map { source ->
@@ -215,57 +235,77 @@ class SessionBadge(private val onStop: () -> Unit) {
     }
 }
 
-/** Who, what, and the one button: the error container of the theme, fully rounded. */
+/** Who, what, the one button and a button to fold it: the error container of the theme, fully rounded. */
 @androidx.compose.runtime.Composable
-private fun BadgePill(who: String, controlled: Boolean, onStop: () -> Unit) {
+private fun BadgePill(who: String, controlled: Boolean, onStop: () -> Unit, onFold: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Surface(
         shape = CircleShape,
         color = scheme.errorContainer,
         contentColor = scheme.onErrorContainer,
-        shadowElevation = 6.dp,
-        modifier = Modifier.widthIn(max = 500.dp)
+        shadowElevation = 4.dp,
+        modifier = Modifier.widthIn(max = 420.dp)
     ) {
         Row(
-            Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
-                Modifier.size(40.dp).background(scheme.error, CircleShape),
+                Modifier.size(32.dp).background(scheme.error, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     if (controlled) Icons.Rounded.Mouse else Icons.Rounded.Visibility,
                     contentDescription = null,
                     tint = scheme.onError,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.Center) {
-                Text(
-                    who,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    if (controlled) "is controlling this PC" else "is watching this screen",
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1
-                )
-            }
-            Spacer(Modifier.width(16.dp))
+            Spacer(Modifier.width(10.dp))
+            Text(
+                who + if (controlled) " is controlling this PC" else " is watching",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Spacer(Modifier.width(10.dp))
             Button(
                 onClick = onStop,
                 colors = ButtonDefaults.buttonColors(containerColor = scheme.error, contentColor = scheme.onError),
-                contentPadding = ButtonDefaults.ButtonWithIconContentPadding
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                modifier = Modifier.height(32.dp)
             ) {
-                Icon(Icons.Rounded.StopCircle, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
-                Spacer(Modifier.width(ButtonDefaults.IconSpacing))
-                Text(if (controlled) "Stop and revoke" else "Stop sharing")
+                Icon(Icons.Rounded.StopCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (controlled) "Stop and revoke" else "Stop", style = MaterialTheme.typography.labelLarge)
             }
+            androidx.compose.material3.IconButton(onClick = onFold, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.ExpandLess, contentDescription = "Make it small", modifier = Modifier.size(20.dp))
+            }
+        }
+    }
+}
+
+/** The pill folded: a round button with the icon; a click opens it again. */
+@androidx.compose.runtime.Composable
+private fun BadgeDot(controlled: Boolean, onOpen: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        onClick = onOpen,
+        shape = CircleShape,
+        color = scheme.error,
+        contentColor = scheme.onError,
+        shadowElevation = 4.dp,
+        modifier = Modifier.size(40.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                if (controlled) Icons.Rounded.Mouse else Icons.Rounded.Visibility,
+                contentDescription = if (controlled) "Someone is controlling this PC: open" else "Someone is watching: open",
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }
