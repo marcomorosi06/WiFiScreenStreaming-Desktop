@@ -319,6 +319,11 @@ All notable changes to WiFi Screen Streaming (Desktop).
   then removes the app with winget. The words of the question, the
   notices, README, BUILDING and ARCHITECTURE say so; a hint names the
   Visual C++ Redistributable the driver needs.
+- Virtual Driver Control would not open ("IOException"): the alias of
+  winget is a link, and the shell of Java refused it. Now the real file
+  is opened, and if the shell of Java still refuses, `explorer.exe` of the
+  system opens it as a double click (so Windows can ask for the
+  permission); the event list says why it refused.
 
 ### New screens on Windows, part 2: capture and the modes
 

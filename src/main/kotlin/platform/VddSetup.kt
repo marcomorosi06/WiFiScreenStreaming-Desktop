@@ -163,14 +163,32 @@ object VddSetup {
         return app
     }
 
-    /** Opened by the shell of Windows, as a double click: it may ask for the permission of Windows. */
-    private fun open(app: File, note: (String) -> Unit): Boolean = try {
-        java.awt.Desktop.getDesktop().open(app)
-        true
-    } catch (e: Exception) {
-        note("Virtual Driver Control could not be opened: ${e.javaClass.simpleName}")
-        false
+    /**
+     * Opened by the shell of Windows, as a double click, so that it may ask
+     * for the permission of Windows. The alias of winget is a link: the real
+     * file is opened. If the shell of Java refuses, explorer.exe of the
+     * system opens it the same way.
+     */
+    private fun open(app: File, note: (String) -> Unit): Boolean {
+        val real = runCatching { app.toPath().toRealPath().toFile() }.getOrNull()?.takeIf { it.isFile } ?: app
+        try {
+            java.awt.Desktop.getDesktop().open(real)
+            return true
+        } catch (e: Exception) {
+            note("the shell of Java could not open Virtual Driver Control (${e.javaClass.simpleName}: ${clean(e.message)}); trying explorer")
+        }
+        val root = System.getenv("SystemRoot")?.takeIf { it.length in 3..64 && it[1] == ':' } ?: "C:\\Windows"
+        val explorer = File(root, "explorer.exe").takeIf { it.isFile } ?: return false
+        return try {
+            ProcessBuilder(explorer.path, real.path).redirectErrorStream(true).start().outputStream.close()
+            true
+        } catch (e: Exception) {
+            note("Virtual Driver Control could not be opened: ${e.javaClass.simpleName}: ${clean(e.message)}")
+            false
+        }
     }
+
+    private fun clean(text: String?): String = (text ?: "").filter { it in ' '..'~' }.take(200)
 
     private fun waitFor(layout: WindowsLayout, answering: Boolean): Boolean {
         val until = System.currentTimeMillis() + APP_WAIT_MS
