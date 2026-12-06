@@ -41,16 +41,17 @@ object VddPower {
     /** The hardware id of the driver's device (its INF). */
     private const val HARDWARE_ID = "Root\\MttVDD"
 
-    /** The device of the driver: its instance id, and whether it is on. */
-    data class Device(val instance: String, val on: Boolean)
+    /** The device of the driver: its instance id, whether it is on, its package in the store (oemNN.inf, or ""). */
+    data class Device(val instance: String, val on: Boolean, val inf: String = "")
 
     /** The device, or null when the driver is not installed (or not on Windows). */
     fun device(): Device? {
         if (!WinScreens.ready) return null
         val text = runCatching { WinScreens.nativeVddDevice() }.getOrNull() ?: return null
         val parts = text.split('\t')
-        if (parts.size != 2 || !safeInstance(parts[0])) return null
-        return Device(parts[0], parts[1] == "1")
+        if (parts.size < 2 || !safeInstance(parts[0])) return null
+        val inf = parts.getOrNull(2)?.trim().orEmpty().takeIf { INF.matches(it) }.orEmpty()
+        return Device(parts[0], parts[1] == "1", inf)
     }
 
     /** Names of the display adapters that mean a virtual machine without a graphics card of its own. */
@@ -111,6 +112,40 @@ object VddPower {
         return elevate(schtasks, params, "the task that turns the driver off at startup", note)
     }
 
+    /**
+     * Removes the driver for good with one permission of Windows: its device
+     * (pnputil /remove-device), its package from the store of Windows
+     * (pnputil /delete-driver oemNN.inf /uninstall), and the task of the
+     * start of the PC. One cmd.exe of System32 runs the three, with only the
+     * fixed task name, the paths of System32 and the instance id and package
+     * name checked strictly (no character that cmd.exe reads as a command).
+     * Done when Windows no longer lists the device.
+     */
+    fun removeAll(note: (String) -> Unit): Result {
+        val d = device() ?: return Result.DONE
+        if (!CMD_SAFE.matches(d.instance)) {
+            note("the instance id of the driver is not used in a command: ${d.instance}")
+            return Result.FAILED
+        }
+        val cmd = system32("cmd.exe") ?: return Result.FAILED
+        val pnputil = system32("pnputil.exe") ?: return Result.FAILED
+        val schtasks = system32("schtasks.exe") ?: return Result.FAILED
+        val steps = buildList {
+            add("\"${pnputil.path}\" /remove-device \"${d.instance}\"")
+            if (d.inf.isNotEmpty()) add("\"${pnputil.path}\" /delete-driver ${d.inf} /uninstall /force")
+            add("\"${schtasks.path}\" /Delete /F /TN \"$TASK\"")
+        }
+        // /s: cmd.exe takes away only the outer quotes; & runs the next step whatever the last one did.
+        val r = elevate(cmd, "/d /s /c \"" + steps.joinToString(" & ") + "\"", "removing the driver", note)
+        if (r == Result.SAID_NO) return r
+        repeat(20) {
+            if (device() == null) return Result.DONE
+            Thread.sleep(250)
+        }
+        note("the driver is still listed by Windows")
+        return Result.FAILED
+    }
+
     /** Removes that task (after the driver is removed). */
     fun dropBootTask(note: (String) -> Unit): Result {
         val schtasks = system32("schtasks.exe") ?: return Result.FAILED
@@ -168,6 +203,11 @@ object VddPower {
         val root = System.getenv("SystemRoot")?.takeIf { it.length in 3..64 && it[1] == ':' } ?: "C:\\Windows"
         return File(root, "System32\\$name").takeIf { it.isFile }
     }
+
+    private val INF = Regex("oem[0-9]{1,5}\\.inf", RegexOption.IGNORE_CASE)
+
+    /** An instance id that cmd.exe reads as plain text. */
+    private val CMD_SAFE = Regex("[A-Za-z0-9\\\\_.-]{4,200}")
 
     /** An instance id as Windows writes it (ROOT\DISPLAY\0000): nothing that could change the command. */
     internal fun safeInstance(id: String): Boolean =

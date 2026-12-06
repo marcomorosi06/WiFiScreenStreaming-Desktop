@@ -265,6 +265,21 @@ All notable changes to WiFi Screen Streaming (Desktop).
   counts as gone, `WaylandSession.lost`), and the screens are read only as
   a backstop every 30 s. The other safeguards are unchanged.
 
+### Remove takes the driver away for good, with one permission
+
+- Remove no longer goes through Virtual Driver Control (its Uninstall was
+  hard to finish): with one permission of Windows, one `cmd.exe` of
+  System32 runs `pnputil /remove-device` on the driver's device,
+  `pnputil /delete-driver oemNN.inf /uninstall /force` on its package
+  (the name read from the device's key, checked to `oemNN.inf`), and
+  `schtasks /Delete` of the task of the start of the PC. The instance id
+  must be letters, digits and `\ _ . -` only (nothing cmd.exe reads as a
+  command), the rest is fixed. Done when Windows no longer lists the
+  device; then the app Virtual Driver Control goes with winget.
+- Seen in a virtual machine: a driver turned on by hand, with the setup
+  not finished (no task of the start of the PC yet), stayed on after a
+  restart. The Share page asks to finish the setup whenever it is missing.
+
 ### New screens or nothing
 
 - With New screens chosen on Windows, the sharing never falls back to

@@ -139,7 +139,9 @@ only when Windows finds its signature valid and of SignPath Foundation
 (ShellExecuteEx "runas", the person says yes each time) it runs only
 `pnputil.exe` (`/enable-device`, `/disable-device`) and `schtasks.exe`
 (`/Create` and `/Delete` of one task, "WiFi Screen Streaming\Virtual Display
-Driver off at startup"), both from System32, with the instance id of the
+Driver off at startup"), both from System32, and for Remove one `cmd.exe /d /s /c`
+of System32 that runs those two programs on fixed arguments, the instance id
+(letters, digits, `\ _ . -` only) and the package name (`oemNN.inf`), with the instance id of the
 driver as Windows gives it, checked to letters, digits and `\ _ & . -`.
 
 ### app/

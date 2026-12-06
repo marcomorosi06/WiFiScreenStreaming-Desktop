@@ -210,9 +210,9 @@ object DriverTask {
             if (r == VddSetup.Result.DONE && install) {
                 SwingUtilities.invokeLater { step = Step.FINISHING }
                 kept = keepOff(state, note)
-            } else if (r == VddSetup.Result.DONE && state.options.vddBootTask) {
-                if (VddPower.dropBootTask(note) == VddPower.Result.DONE)
-                    SwingUtilities.invokeLater { state.update(state.options.copy(vddBootTask = false)) }
+            } else if (r == VddSetup.Result.DONE) {
+                // The task went with the driver (VddPower.removeAll).
+                SwingUtilities.invokeLater { state.update(state.options.copy(vddBootTask = false)) }
             }
             SwingUtilities.invokeLater {
                 step = when (r) {
@@ -326,15 +326,15 @@ private fun DriverStep(state: AppState, s: DriverTask.Step) {
         DriverTask.Step.WORKING -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             LinearProgressIndicator(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape))
             Text(
-                "Getting Virtual Driver Control, the driver's own app, with winget.",
+                if (DriverTask.installing) "Getting Virtual Driver Control, the driver's own app, with winget."
+                else "Removing the driver: Windows asks for your permission once.",
                 style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant
             )
         }
         DriverTask.Step.IN_APP -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             LinearProgressIndicator(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape))
             Text(
-                if (DriverTask.installing) "Virtual Driver Control is open: press Install there, then say yes to Windows. This page carries on by itself."
-                else "Virtual Driver Control is open: press Uninstall there, then say yes to Windows. This page carries on by itself.",
+                "Virtual Driver Control is open: press Install there, then say yes to Windows. This page carries on by itself.",
                 style = MaterialTheme.typography.bodyMedium
             )
             if (DriverTask.installing) Hint("If it says that vcruntime140.dll is missing, install the Microsoft Visual C++ Redistributable first.")

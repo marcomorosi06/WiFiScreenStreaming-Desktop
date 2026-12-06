@@ -119,22 +119,17 @@ object VddSetup {
     }
 
     /**
-     * Gets the driver removed: opens the app (fetched if it was removed),
-     * calls [inApp] when the person has to press Uninstall there, waits for
-     * the driver to go, then removes the app with winget. Blocking.
+     * Removes the driver for good (VddPower.removeAll: one permission of
+     * Windows), then the app Virtual Driver Control with winget. Blocking.
      */
-    fun uninstall(note: (String) -> Unit, inApp: () -> Unit): Result {
+    fun uninstall(note: (String) -> Unit, @Suppress("UNUSED_PARAMETER") inApp: () -> Unit): Result {
         cancelled = false
-        val layout = WindowsLayout.find() ?: return Result.FAILED
-        if (VddPower.device() != null) {
-            val app = controlApp() ?: fetchApp(note) ?: return if (winget() == null) Result.NO_WINGET else Result.NO_APP
-            if (!open(app, note)) return Result.FAILED
-            inApp()
-            if (!waitFor { VddPower.device() == null }) return if (cancelled) Result.CANCELLED else Result.FAILED
-        }
+        val r = VddPower.removeAll(note)
         DisplayLayouts.recheck()
+        if (r != VddPower.Result.DONE) return if (r == VddPower.Result.SAID_NO) Result.CANCELLED else Result.FAILED
         winget()?.let { w ->
-            run(listOf(w.path, "uninstall", "--id", PACKAGE_ID, "--exact", "--source", "winget", "--disable-interactivity"), note)
+            if (controlApp() != null)
+                run(listOf(w.path, "uninstall", "--id", PACKAGE_ID, "--exact", "--source", "winget", "--disable-interactivity"), note)
         }
         return Result.DONE
     }
