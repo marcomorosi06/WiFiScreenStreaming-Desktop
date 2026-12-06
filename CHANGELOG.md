@@ -265,6 +265,18 @@ All notable changes to WiFi Screen Streaming (Desktop).
   counts as gone, `WaylandSession.lost`), and the screens are read only as
   a backstop every 30 s. The other safeguards are unchanged.
 
+### Building, and the badge on Windows and macOS
+
+- `BUILDING.md`: how to build on Linux, Windows and macOS step by step,
+  the options of the build and the common errors; linked from the README.
+- The badge that says who is watching or controlling this PC (Windows,
+  macOS) is now a Material 3 pill in the colours of the theme: the error
+  container, an icon of what is happening, who and what, and one button
+  ("Stop sharing", or "Stop and revoke" while controlled). It sits in a
+  window without frame and with a transparent background, outside the
+  task bar; where such a window cannot be made, the plain red bar of
+  before is shown.
+
 ### The WFSS bundle builds on Windows
 
 - `wfss/crates/wfas3-sys/build.rs` (bundle): the check of `wfas-v3/`

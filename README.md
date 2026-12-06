@@ -78,6 +78,8 @@ From a terminal: `--cli` shares without a window (`--pair-code` or `--pair-pin` 
 
 # 🛠️ Building from Source
 
+The full guide, step by step for Linux, Windows and macOS with the common errors, is in [BUILDING.md](BUILDING.md).
+
 Requires **JDK 21**, CMake and a C compiler (the native audio engine, the Wayland capture, the text input helper and the keystore bridge are built with the program), and **Rust 1.97 or later** with `cargo`: the protocol runs in `native/wfss-host`, a Rust library that drives the bundle in `wfss/` and is built by Gradle (`-Pcargo=/path/to/cargo` picks another cargo).
 
 ```bash

@@ -14,6 +14,38 @@
  * See the Licence for the specific language governing permissions and
  * limitations under the Licence.
  */
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Mouse
+import androidx.compose.material.icons.rounded.StopCircle
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.awt.ComposeWindow
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Dimension
@@ -37,8 +69,11 @@ import javax.swing.SwingUtilities
  * watched or controlled and by whom, with a way to stop it at once. A
  * paired device gets in without a question, so this is how the person
  * knows.
- *  - Windows and macOS: a small window that stays above all the others in
- *    a corner of the screen, and the tray icon changes.
+ *  - Windows and macOS: a pill that stays above all the others at the top
+ *    of the screen (Compose, Material 3: the error container of the theme,
+ *    who, what, and one button), and the tray icon changes. Where a window
+ *    without a frame and with a transparent background cannot be made, a
+ *    plain Swing bar says the same.
  *  - Linux (Wayland): a window cannot place itself above the others there.
  *    The desktop itself shows that the screen is shared, because the
  *    picture only flows while a session runs, and a desktop notification
@@ -48,12 +83,17 @@ import javax.swing.SwingUtilities
  */
 class SessionBadge(private val onStop: () -> Unit) {
 
-    private var window: JWindow? = null
+    private var window: java.awt.Window? = null
     private var label: JLabel? = null
     private var notification = 0
 
+    // What the pill shows: read by its Compose content.
+    private var who by mutableStateOf("")
+    private var controlled by mutableStateOf(false)
+    private var scheme by mutableStateOf<ColorScheme?>(null)
+
     /** Shows who is watching, and whether they control this PC. Call on the Swing thread. */
-    fun show(who: String, controlled: Boolean) {
+    fun show(who: String, controlled: Boolean, scheme: ColorScheme) {
         val text = if (controlled) "$who controls this PC" else "$who is watching this screen"
         if (LinuxDesktop.isLinux) {
             notification = runCatching {
@@ -62,13 +102,46 @@ class SessionBadge(private val onStop: () -> Unit) {
             return
         }
         if (GraphicsEnvironment.isHeadless()) return
-        val shown = label
+        this.who = who
+        this.controlled = controlled
+        this.scheme = scheme
+        val shown = window
         if (shown != null) {
-            shown.text = text
-            window?.pack()
+            label?.let {
+                it.text = text
+                shown.pack()
+            }
             place()
             return
         }
+        window = runCatching { pill() }.getOrNull() ?: plain(text)
+        place()
+        window?.isVisible = true
+    }
+
+    /** The Material 3 pill, in a window without frame, transparent around it. */
+    private fun pill(): java.awt.Window {
+        val made = ComposeWindow()
+        made.isUndecorated = true
+        made.isTransparent = true
+        made.isAlwaysOnTop = true
+        made.focusableWindowState = false
+        // Not in the task bar.
+        made.type = java.awt.Window.Type.UTILITY
+        made.setContent {
+            val colors = scheme ?: return@setContent
+            MaterialTheme(colorScheme = colors) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    BadgePill(who, controlled, onStop)
+                }
+            }
+        }
+        made.size = java.awt.Dimension(PILL_WIDTH, PILL_HEIGHT)
+        return made
+    }
+
+    /** Where Compose cannot make the pill: the same words on a red bar. */
+    private fun plain(text: String): java.awt.Window {
         val made = JWindow()
         made.isAlwaysOnTop = true
         made.focusableWindowState = false
@@ -89,10 +162,8 @@ class SessionBadge(private val onStop: () -> Unit) {
         made.contentPane.add(panel)
         made.pack()
         made.minimumSize = Dimension(260, made.height)
-        window = made
         label = title
-        place()
-        made.isVisible = true
+        return made
     }
 
     /** Top centre of the main screen, below anything the system keeps there. */
@@ -119,6 +190,10 @@ class SessionBadge(private val onStop: () -> Unit) {
     }
 
     companion object {
+        /** The window around the pill: the pill is centred in it, the rest is transparent. */
+        private const val PILL_WIDTH = 520
+        private const val PILL_HEIGHT = 84
+
         /** The program icon with a red dot: the tray says a session is running. */
         fun badged(images: List<Image>): List<Image> = images.map { source ->
             val w = source.getWidth(null).coerceAtLeast(16)
@@ -137,5 +212,60 @@ class SessionBadge(private val onStop: () -> Unit) {
         }
 
         fun onSwing(block: () -> Unit) = if (SwingUtilities.isEventDispatchThread()) block() else SwingUtilities.invokeLater(block)
+    }
+}
+
+/** Who, what, and the one button: the error container of the theme, fully rounded. */
+@androidx.compose.runtime.Composable
+private fun BadgePill(who: String, controlled: Boolean, onStop: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        shape = CircleShape,
+        color = scheme.errorContainer,
+        contentColor = scheme.onErrorContainer,
+        shadowElevation = 6.dp,
+        modifier = Modifier.widthIn(max = 500.dp)
+    ) {
+        Row(
+            Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier.size(40.dp).background(scheme.error, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    if (controlled) Icons.Rounded.Mouse else Icons.Rounded.Visibility,
+                    contentDescription = null,
+                    tint = scheme.onError,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.Center) {
+                Text(
+                    who,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    if (controlled) "is controlling this PC" else "is watching this screen",
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1
+                )
+            }
+            Spacer(Modifier.width(16.dp))
+            Button(
+                onClick = onStop,
+                colors = ButtonDefaults.buttonColors(containerColor = scheme.error, contentColor = scheme.onError),
+                contentPadding = ButtonDefaults.ButtonWithIconContentPadding
+            ) {
+                Icon(Icons.Rounded.StopCircle, contentDescription = null, modifier = Modifier.size(ButtonDefaults.IconSize))
+                Spacer(Modifier.width(ButtonDefaults.IconSpacing))
+                Text(if (controlled) "Stop and revoke" else "Stop sharing")
+            }
+        }
     }
 }
