@@ -70,7 +70,9 @@ the person presses Install there and Windows asks for the permission. By
 installing, the person accepts the driver's MIT licence, as the question
 says. The app stays in the profile of the user (winget adds its folder of
 command aliases to PATH, as it does for every such package) and is removed
-with winget after the driver is removed with Remove. The
+with winget after the driver is removed with Remove. Before opening the app, the program
+checks with Windows (WinVerifyTrust) that its signature is valid and of
+SignPath Foundation, which signs the project's builds. The
 program talks to the driver only through the driver's own named pipe
 (`MTTVirtualDisplayPipe`), with two commands: `PING` and `SETDISPLAYCOUNT`;
 no code of the driver is copied or linked. It can be removed with Remove

@@ -132,7 +132,9 @@ or Remove and says yes, winget of this user
 (`%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe`) with fixed arguments
 and the fixed id of the package of the driver's app, then that app
 (Virtual Driver Control, where winget put it in `%LOCALAPPDATA%`), opened
-by the shell of Windows so that it can ask for the permission.
+by `explorer.exe` of the system so that it can ask for the permission,
+only when Windows finds its signature valid and of SignPath Foundation
+(`nativeSigner`, WinVerifyTrust).
 
 ### app/
 

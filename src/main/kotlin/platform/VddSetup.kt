@@ -164,19 +164,37 @@ object VddSetup {
     }
 
     /**
-     * Opened by the shell of Windows, as a double click, so that it may ask
-     * for the permission of Windows. The alias of winget is a link: the real
-     * file is opened. If the shell of Java refuses, explorer.exe of the
-     * system opens it the same way.
+     * The signer that Virtual Driver Control must carry: the project's
+     * builds are signed by SignPath Foundation (code signing for open-source
+     * projects), checked on version 25.7.23 of the winget package. The app
+     * is opened only with that signature valid, as Windows checks it.
+     */
+    const val EXPECTED_SIGNER = "SignPath Foundation"
+
+    /**
+     * Opened only when it is the file winget put in this user's WinGet
+     * folder and Windows finds its signature valid and of
+     * [EXPECTED_SIGNER]; then by explorer.exe of the system, as a double
+     * click, so that it may ask for the permission of Windows.
      */
     private fun open(app: File, note: (String) -> Unit): Boolean {
-        val real = runCatching { app.toPath().toRealPath().toFile() }.getOrNull()?.takeIf { it.isFile } ?: app
-        try {
-            java.awt.Desktop.getDesktop().open(real)
-            return true
-        } catch (e: Exception) {
-            note("the shell of Java could not open Virtual Driver Control (${e.javaClass.simpleName}: ${clean(e.message)}); trying explorer")
+        val base = localAppData() ?: return false
+        val real = runCatching { app.toPath().toRealPath().toFile() }.getOrNull()?.takeIf { it.isFile } ?: run {
+            note("Virtual Driver Control is not where winget put it")
+            return false
         }
+        val winget = runCatching { File(base, "Microsoft\\WinGet").toPath().toRealPath() }.getOrNull()
+        if (winget == null || !real.toPath().startsWith(winget)) {
+            note("Virtual Driver Control is outside the folder of winget: not opened")
+            return false
+        }
+        val signer = runCatching { WinScreens.nativeSigner(real.path) }.getOrNull()
+        if (signer != EXPECTED_SIGNER) {
+            note("Virtual Driver Control not opened: its signature is " +
+                (if (signer == null) "missing or not valid" else "of \"${clean(signer)}\", not of $EXPECTED_SIGNER"))
+            return false
+        }
+        note("Virtual Driver Control: signature valid, by $EXPECTED_SIGNER")
         val root = System.getenv("SystemRoot")?.takeIf { it.length in 3..64 && it[1] == ':' } ?: "C:\\Windows"
         val explorer = File(root, "explorer.exe").takeIf { it.isFile } ?: return false
         return try {

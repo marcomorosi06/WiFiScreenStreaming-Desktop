@@ -28,6 +28,10 @@
  *            is always at 0,0 as Windows wants it);
  *  - vdd:    one command to the driver through its named pipe (only PING
  *            and SETDISPLAYCOUNT are sent by the program);
+ *  - signer: who signed a file, only when Windows says its Authenticode
+ *            signature is valid (WinVerifyTrust, no download for
+ *            revocation): the app of the driver is opened only when signed
+ *            by the expected signer (VddSetup.kt);
  *  - guard:  WfssGuard, run by rundll32 in a process of its own: it waits
  *            for a line from this program at least every few seconds and,
  *            when the program dies or stops answering, puts the screens
@@ -49,6 +53,9 @@
 #endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <wincrypt.h>
+#include <softpub.h>
+#include <wintrust.h>
 #include <jni.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -454,6 +461,72 @@ JNIEXPORT jstring JNICALL Java_WinScreens_nativeShortPath(JNIEnv *env, jclass cl
     DWORD n = GetShortPathNameW(in, out, MAX_PATH + 1);
     if (n == 0 || n > MAX_PATH) return NULL;
     return (*env)->NewString(env, (const jchar *)out, (jsize)n);
+}
+
+/* WinVerifyTrust on a file; the simple name of the signer in [name] when valid. */
+static LONG signer_of(const wchar_t *file, DWORD revoke, wchar_t *name, DWORD name_chars)
+{
+    name[0] = 0;
+    WINTRUST_FILE_INFO fi;
+    ZeroMemory(&fi, sizeof(fi));
+    fi.cbStruct = sizeof(fi);
+    fi.pcwszFilePath = file;
+
+    WINTRUST_DATA wd;
+    ZeroMemory(&wd, sizeof(wd));
+    wd.cbStruct = sizeof(wd);
+    wd.dwUIChoice = WTD_UI_NONE;
+    wd.fdwRevocationChecks = revoke;
+    wd.dwUnionChoice = WTD_CHOICE_FILE;
+    wd.pFile = &fi;
+    wd.dwStateAction = WTD_STATEACTION_VERIFY;
+    wd.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+
+    GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    LONG r = WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &action, &wd);
+    if (r == ERROR_SUCCESS) {
+        CRYPT_PROVIDER_DATA *pd = WTHelperProvDataFromStateData(wd.hWVTStateData);
+        CRYPT_PROVIDER_SGNR *sg = pd ? WTHelperGetProvSignerFromChain(pd, 0, FALSE, 0) : NULL;
+        CRYPT_PROVIDER_CERT *pc = sg ? WTHelperGetProvCertFromChain(sg, 0) : NULL;
+        if (pc && pc->pCert)
+            CertGetNameStringW(pc->pCert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, NULL, name, name_chars);
+    }
+    wd.dwStateAction = WTD_STATEACTION_CLOSE;
+    WinVerifyTrust((HWND)INVALID_HANDLE_VALUE, &action, &wd);
+    return r;
+}
+
+/*
+ * The signer of a file (its simple display name, as "SignPath Foundation"),
+ * or NULL when Windows does not find a valid Authenticode signature in it:
+ * hash, signature, chain to a trusted root, time stamp. Revocation lists
+ * are used only from the cache (nothing is downloaded): without one in
+ * the cache the check is made without them, but a certificate known as
+ * revoked is refused. No window is shown.
+ */
+JNIEXPORT jstring JNICALL Java_WinScreens_nativeSigner(JNIEnv *env, jclass cls, jstring path)
+{
+    (void)cls;
+    if (!path) return NULL;
+    jsize len = (*env)->GetStringLength(env, path);
+    if (len <= 0 || len > 32000) return NULL;
+    wchar_t *file = (wchar_t *)calloc((size_t)len + 1, sizeof(wchar_t));
+    if (!file) return NULL;
+    const jchar *chars = (*env)->GetStringChars(env, path, NULL);
+    if (!chars) {
+        free(file);
+        return NULL;
+    }
+    memcpy(file, chars, (size_t)len * sizeof(wchar_t));
+    (*env)->ReleaseStringChars(env, path, chars);
+
+    wchar_t name[256];
+    LONG r = signer_of(file, WTD_REVOKE_WHOLECHAIN, name, 256);
+    /* No revocation list in the cache (offline): checked without it; a revoked certificate is still refused. */
+    if (r == CERT_E_REVOCATION_FAILURE) r = signer_of(file, WTD_REVOKE_NONE, name, 256);
+    free(file);
+    if (r != ERROR_SUCCESS || name[0] == 0) return NULL;
+    return (*env)->NewString(env, (const jchar *)name, (jsize)wcslen(name));
 }
 
 /* ----------------------------------------------------------------- guard */

@@ -324,6 +324,17 @@ All notable changes to WiFi Screen Streaming (Desktop).
   is opened, and if the shell of Java still refuses, `explorer.exe` of the
   system opens it as a double click (so Windows can ask for the
   permission); the event list says why it refused.
+- Virtual Driver Control is opened only when it is the file winget put
+  in this user's WinGet folder and Windows finds its Authenticode
+  signature valid and of SignPath Foundation (`nativeSigner` in
+  `wfss_screens`: WinVerifyTrust, revocation from the cache only, a
+  revoked certificate refused; wintrust and crypt32 linked). It is opened
+  by `explorer.exe` straight away (the shell of Java refused the file).
+  Checked by hand on version 25.7.23 of the winget package: the download
+  matches the SHA-256 of Microsoft's manifest, the app, the driver
+  (MttVDD.dll, x64 and ARM64) and its catalog are signed by SignPath
+  Foundation (GlobalSign chain, time stamped), the catalog covers the
+  driver's files, and devcon.exe inside is signed by Microsoft.
 
 ### New screens on Windows, part 2: capture and the modes
 

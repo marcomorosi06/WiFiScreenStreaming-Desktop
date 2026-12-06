@@ -231,7 +231,7 @@ endif()
 if(WIN32)
     add_library(wfss_screens SHARED wfss_screens_win.c)
     target_include_directories(wfss_screens PRIVATE ${JNI_INCLUDE_DIRS})
-    target_link_libraries(wfss_screens PRIVATE user32)
+    target_link_libraries(wfss_screens PRIVATE user32 wintrust crypt32)
     set_target_properties(wfss_screens PROPERTIES PREFIX "" OUTPUT_NAME "wfss_screens")
     wfss_harden(wfss_screens)
     set_target_properties(wfss_screens PROPERTIES
