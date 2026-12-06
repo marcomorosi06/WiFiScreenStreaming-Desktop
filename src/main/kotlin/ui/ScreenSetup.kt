@@ -17,6 +17,7 @@
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
@@ -61,6 +62,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -339,7 +341,17 @@ private fun EachNotes(state: AppState) {
 @Composable
 private fun ModeCard(modifier: Modifier, selected: Boolean, enabled: Boolean, title: String, line: String, art: DrawScope.(ArtColors) -> Unit, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val back by animateColorAsState(if (selected) scheme.secondaryContainer else scheme.surfaceContainerHigh, spring(stiffness = Spring.StiffnessMedium), label = "modeBack")
+    val back by animateColorAsState(
+        when {
+            !enabled -> scheme.surfaceContainerLow
+            selected -> scheme.secondaryContainer
+            else -> scheme.surfaceContainerHigh
+        },
+        spring(stiffness = Spring.StiffnessMedium), label = "modeBack"
+    )
+    // Not available here (Windows without the driver, other desktops): greyed out, as M3
+    // draws a disabled control; it comes back softly when it becomes available.
+    val shade by animateFloatAsState(if (enabled) 1f else 0.38f, spring(stiffness = Spring.StiffnessMediumLow), label = "modeShade")
     val colors = ArtColors(
         frame = if (selected) scheme.onSecondaryContainer else scheme.onSurfaceVariant,
         screen = scheme.surfaceContainerHighest,
@@ -352,10 +364,11 @@ private fun ModeCard(modifier: Modifier, selected: Boolean, enabled: Boolean, ti
         modifier = modifier,
         shape = RoundedCornerShape(24.dp),
         color = back,
-        border = if (selected) BorderStroke(2.dp, scheme.primary) else BorderStroke(1.dp, scheme.outlineVariant)
+        border = if (selected && enabled) BorderStroke(2.dp, scheme.primary) else BorderStroke(1.dp, scheme.outlineVariant.copy(alpha = if (enabled) 1f else 0.5f))
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // Title and drawing greyed; the line stays readable, as it says why.
+            Row(Modifier.alpha(shade), verticalAlignment = Alignment.CenterVertically) {
                 Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                 Icon(
                     if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
@@ -363,7 +376,7 @@ private fun ModeCard(modifier: Modifier, selected: Boolean, enabled: Boolean, ti
                     tint = if (selected) scheme.primary else scheme.outline
                 )
             }
-            Canvas(Modifier.fillMaxWidth().height(76.dp)) { art(colors) }
+            Canvas(Modifier.fillMaxWidth().height(76.dp).alpha(shade)) { art(colors) }
             Text(line, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
         }
     }

@@ -299,6 +299,11 @@ All notable changes to WiFi Screen Streaming (Desktop).
 - Words: "On KDE Plasma, GNOME 47 or later, and Windows, for now."; on
   Windows without the driver, "Needs a small free driver: see below.". A
   greyed-out choice is no longer written in red.
+- "New screens" not available (Windows without the driver, other
+  desktops) is drawn greyed out, as Material 3 draws a disabled control:
+  title and drawing at 38%, a lower container, no accent border; the line
+  that says why stays readable. It comes back with a soft fade when the
+  driver is installed.
 - THIRD_PARTY_NOTICES (the driver and winget, used, not shipped), README,
   BUILDING, ARCHITECTURE updated.
 
