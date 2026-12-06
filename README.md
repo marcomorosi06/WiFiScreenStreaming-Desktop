@@ -110,7 +110,7 @@ Your desktop also needs its portal backend (`xdg-desktop-portal-gnome`, `-kde`, 
 gradlew.bat run
 ```
 
-Windows needs MinGW (for `gcc`) and CMake on the path; macOS needs the Xcode command line tools.
+Windows needs MinGW (`gcc` and `mingw32-make`, for example from MSYS2: `pacman -S mingw-w64-ucrt-x86_64-toolchain`, with `C:\msys64\ucrt64\bin` on the path), CMake and Rust (rustup); macOS needs the Xcode command line tools. Windows builds are not tried yet beyond the protocol library.
 
 ### Encoders
 

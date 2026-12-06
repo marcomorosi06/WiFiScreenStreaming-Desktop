@@ -265,6 +265,17 @@ All notable changes to WiFi Screen Streaming (Desktop).
   counts as gone, `WaylandSession.lost`), and the screens are read only as
   a backstop every 30 s. The other safeguards are unchanged.
 
+### The WFSS bundle builds on Windows
+
+- `wfss/crates/wfas3-sys/build.rs` (bundle): the check of `wfas-v3/`
+  against its manifest compared paths joined with `\` on Windows with
+  the `/` of the manifest, so it always failed there. The paths are now
+  written with `/` before the comparison (Windows only); nothing else of
+  the bundle changes. `wfss.sha256` has the new hash of that file.
+- `.gitattributes`: Git never changes the line endings of `wfss/` and
+  `wfss.sha256`, which a clone on Windows did (core.autocrlf), failing
+  checkWfssBundle.
+
 ### Dialogs
 
 - The dark veil behind a dialog no longer lights up when the mouse goes
