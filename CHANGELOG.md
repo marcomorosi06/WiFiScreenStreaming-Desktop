@@ -265,6 +265,13 @@ All notable changes to WiFi Screen Streaming (Desktop).
   counts as gone, `WaylandSession.lost`), and the screens are read only as
   a backstop every 30 s. The other safeguards are unchanged.
 
+### Closing the window quits, by default
+
+- "Closing the window keeps the program running" is now off by default on
+  every system: closing the window ends the program unless the person
+  turns it on in Settings > Window. A settings file that already holds a
+  value keeps it.
+
 ### Windows capture, and a smaller badge
 
 - Windows, GDI capture (gdigrab): a read refused for a moment (frequent in

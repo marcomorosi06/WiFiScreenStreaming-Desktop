@@ -116,7 +116,7 @@ data class Options(
     // Window.
     val theme: String = THEME_SYSTEM,
     val accent: Long = 0L,
-    val closeToTray: Boolean = true,
+    val closeToTray: Boolean = false,
     val startMinimized: Boolean = false,
     /** Linux: TITLE_BAR_PROGRAM or TITLE_BAR_SYSTEM; read once, at start. */
     val titleBar: String = TITLE_BAR_PROGRAM
