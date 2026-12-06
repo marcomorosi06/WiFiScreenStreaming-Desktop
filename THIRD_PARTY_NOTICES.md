@@ -50,6 +50,26 @@ system and keep their own licences:
 | `bash` | GPL-3.0-or-later | run as a separate program: the guard that brings the physical screens back (virtual screens, Only WFSS) |
 | The sans-serif font of the system (through the Java runtime and fontconfig: usually Noto Sans or DejaVu Sans on Linux) | the licence of that font (Noto: SIL OFL 1.1; DejaVu: Bitstream Vera licence) | drawn into the waiting cells of One each, inside the picture sent; no font file is shipped or copied |
 | Windows: WASAPI, DPAPI, SendInput; macOS: ScreenCaptureKit, Keychain, CoreGraphics | system | sound, the key of the archive, typing |
+| Windows: user32 (EnumDisplayDevices, ChangeDisplaySettingsEx), `rundll32.exe` | system | new screens: reading and arranging the screens (`wfss_screens.dll`); the guard that puts them back if the program dies |
+| Windows: winget (Windows Package Manager, App Installer) | MIT (Microsoft) | run as a separate program, only when the person presses Install or Remove for the Virtual Display Driver and says yes |
+
+## Optional, installed by the person, not shipped
+
+| Component | Author | Licence | Used for |
+| --------- | ------ | ------- | -------- |
+| Virtual Display Driver (`VirtualDrivers.Virtual-Display-Driver`, github.com/VirtualDrivers/Virtual-Display-Driver) | the VirtualDrivers project and its contributors | MIT | Windows only: the new screens for the viewers |
+
+The driver is not part of this program: no file of it is in the sources,
+the jar or the packages, and it is never downloaded by the program on its
+own. When the person asks for it (Share > This PC, Install the driver,
+then Install in the question that explains it), the program runs winget,
+which downloads the signed installer from the winget source and checks its
+hash; Windows asks the person for the permission. By installing, the
+person accepts the driver's MIT licence, as the question says. The
+program talks to the driver only through the driver's own named pipe
+(`MTTVirtualDisplayPipe`), with two commands: `PING` and `SETDISPLAYCOUNT`;
+no code of the driver is copied or linked. It can be removed with Remove
+on the same page, or in Windows Settings > Apps.
 
 ## Licence texts
 

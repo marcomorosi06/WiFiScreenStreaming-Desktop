@@ -135,7 +135,7 @@ class ScreensOff(
         val physical = now.filter { it.enabled && it.name !in names }
         if (physical.isEmpty()) return
         if (layout.command(physical).isEmpty()) return note("screens off: refused, a screen of this PC has a name that is not used in a command")
-        if (!startGuard(physical)) return note("screens off: refused, the guard that brings the screens back could not start (bash not found)")
+        if (!startGuard(physical)) return note("screens off: refused, the guard that brings the screens back could not start")
         restore = physical
         off = true
         kept = false
@@ -189,17 +189,9 @@ class ScreensOff(
     // ------------------------------------------------------------ guard
 
     private fun startGuard(physical: List<DisplayOutput>): Boolean {
-        val bash = DisplayLayouts.systemProgram("bash") ?: return false
-        val command = layout.command(physical)
-        if (command.isEmpty()) return false
-        // $0 is a name for ps; "$@" the restoring command, run as it is.
-        val script = "trap '' INT HUP TERM QUIT PIPE\n" +
-            "while IFS= read -r -t $GUARD_SILENCE_S line; do\n" +
-            "  [ \"\$line\" = done ] && exit 0\n" +
-            "done\n" +
-            "exec \"\$@\"\n"
+        val argv = layout.guardArgv(physical, GUARD_SILENCE_S) ?: return false
         return try {
-            val p = ProcessBuilder(listOf(bash.path, "--norc", "--noprofile", "-c", script, "wfss-screen-guard") + command)
+            val p = ProcessBuilder(argv)
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                 .redirectError(ProcessBuilder.Redirect.DISCARD)
                 .start()

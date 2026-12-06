@@ -224,6 +224,38 @@ class GrabberCapture private constructor(
             return openWith(opt, dda = false)
         }
 
+        /**
+         * Windows: one rectangle of the desktop (device pixels) with gdigrab,
+         * which works on every card and in virtual machines: a new screen of
+         * the Virtual Display Driver (NewScreens.kt).
+         */
+        fun openRegion(x: Int, y: Int, width: Int, height: Int, fps: Int, label: String): GrabberCapture {
+            if (!System.getProperty("os.name", "").lowercase().contains("win")) {
+                throw IllegalStateException("a region of the desktop is only captured on Windows")
+            }
+            require(width in 16..16384 && height in 16..16384) { "a region of ${width}x$height" }
+            val made = FFmpegFrameGrabber("desktop")
+            made.format = "gdigrab"
+            made.setOption("framerate", fps.coerceIn(1, 240).toString())
+            made.setOption("draw_mouse", "1")
+            made.setOption("offset_x", x.toString())
+            made.setOption("offset_y", y.toString())
+            made.setOption("video_size", "${width}x$height")
+            made.pixelFormat = avutil.AV_PIX_FMT_BGRA
+            made.frameRate = fps.coerceIn(1, 240).toDouble()
+            try {
+                made.start()
+            } catch (e: Exception) {
+                runCatching { made.release() }
+                throw e
+            }
+            if (made.imageWidth <= 0 || made.imageHeight <= 0) {
+                runCatching { made.release() }
+                throw IllegalStateException("the capture gives a size of ${made.imageWidth}x${made.imageHeight}")
+            }
+            return GrabberCapture(made, label)
+        }
+
         private fun openWith(opt: Options, dda: Boolean): GrabberCapture {
             if (LinuxDesktop.isLinux) {
                 throw IllegalStateException("on Linux the screen is only captured through the Wayland desktop portal")

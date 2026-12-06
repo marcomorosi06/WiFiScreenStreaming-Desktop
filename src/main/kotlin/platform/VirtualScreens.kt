@@ -121,6 +121,16 @@ interface DisplayLayout {
 
     /** What the last failed change said, cut short and printable, for the events. */
     val lastError: String
+
+    /**
+     * The command line of a guard: a process of its own that waits for a
+     * line from this program at least every [silenceS] seconds, lets go on
+     * "done", and puts [target] back when the program dies or goes silent.
+     * Null when there is none. Linux: bash with a fixed script around
+     * [command]; Windows: rundll32 with WfssGuard (WindowsLayout).
+     */
+    fun guardArgv(target: List<DisplayOutput>, silenceS: Int): List<String>? =
+        DisplayLayouts.bashGuard(command(target), silenceS)
 }
 
 /** The main screen: the first by priority among those turned on. */
@@ -138,10 +148,56 @@ fun parsePlace(text: String): Pair<Int, Int>? {
 
 object DisplayLayouts {
     /**
-     * Whether this desktop can make and arrange new screens: KDE Plasma with
-     * kscreen-doctor, for now. The options that need it are greyed out elsewhere.
+     * Whether this desktop can make and arrange new screens: KDE Plasma
+     * (kscreen-doctor), GNOME 47 or later (gdctl), or Windows with the
+     * Virtual Display Driver installed and answering. The options that need
+     * it are greyed out elsewhere. Read in the window: a Compose state.
      */
-    val supported: Boolean by lazy { find() != null }
+    val supported: Boolean
+        get() {
+            val now = System.currentTimeMillis()
+            if (checkedAt == 0L) {
+                checkedAt = now
+                cached.value = check()
+            } else if (now - checkedAt > 5_000L && !checking) {
+                // Read again at most every 5 s, off the thread of the window
+                // (the pipe of the driver may take a moment): on Windows the
+                // driver may be installed or removed while the program runs.
+                checkedAt = now
+                checking = true
+                val t = Thread {
+                    try {
+                        cached.value = check()
+                    } finally {
+                        checking = false
+                    }
+                }
+                t.name = "wfss-screens-check"
+                t.isDaemon = true
+                t.start()
+            }
+            return cached.value
+        }
+
+    /** Read again now, on the calling thread (after installing or removing the driver). */
+    fun recheck() {
+        cached.value = check()
+        checkedAt = System.currentTimeMillis()
+    }
+
+    private fun check(): Boolean = when (val found = find()) {
+        null -> false
+        is WindowsLayout -> found.driverAnswers()
+        else -> true
+    }
+
+    @Volatile
+    private var checkedAt = 0L
+
+    @Volatile
+    private var checking = false
+
+    private val cached = androidx.compose.runtime.mutableStateOf(false)
 
     /** The layout of this desktop, or null where virtual screens are not supported yet. */
     fun find(): DisplayLayout? {
@@ -149,7 +205,22 @@ object DisplayLayouts {
         if ("KDE" in desktop) return KdeLayout.find()
         // GNOME 47 and later (gdctl); wlroots (wlr-output-management) would go here.
         if ("GNOME" in desktop) return GnomeLayout.find()
+        // Windows: its own library (never built for Linux), and the Virtual Display Driver.
+        if (NativeLibrary.os == "windows") return WindowsLayout.find()
         return null
+    }
+
+    /** The guard of the Linux layouts: bash with a fixed script; [restore] is passed as arguments, never as text of the script. */
+    fun bashGuard(restore: List<String>, silenceS: Int): List<String>? {
+        if (restore.isEmpty()) return null
+        val bash = systemProgram("bash") ?: return null
+        // $0 is a name for ps; "$@" the restoring command, run as it is.
+        val script = "trap '' INT HUP TERM QUIT PIPE\n" +
+            "while IFS= read -r -t $silenceS line; do\n" +
+            "  [ \"\$line\" = done ] && exit 0\n" +
+            "done\n" +
+            "exec \"\$@\"\n"
+        return listOf(bash.path, "--norc", "--noprofile", "-c", script, "wfss-screen-guard") + restore
     }
 
     /** A program from a system directory only: never from PATH or the working directory. */
@@ -452,17 +523,9 @@ class VirtualScreens private constructor(
     // ------------------------------------------------------------- guard
 
     private fun startGuard(): Boolean {
-        val bash = DisplayLayouts.systemProgram("bash") ?: return false
-        val restore = layout.command(physical)
-        if (restore.isEmpty()) return false
-        // $0 is a name for ps; "$@" the restoring command, run as it is.
-        val script = "trap '' INT HUP TERM QUIT PIPE\n" +
-            "while IFS= read -r -t $GUARD_SILENCE_S line; do\n" +
-            "  [ \"\$line\" = done ] && exit 0\n" +
-            "done\n" +
-            "exec \"\$@\"\n"
+        val argv = layout.guardArgv(physical, GUARD_SILENCE_S) ?: return false
         return try {
-            val p = ProcessBuilder(listOf(bash.path, "--norc", "--noprofile", "-c", script, "wfss-screen-guard") + restore)
+            val p = ProcessBuilder(argv)
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                 .redirectError(ProcessBuilder.Redirect.DISCARD)
                 .start()
@@ -772,13 +835,21 @@ class VirtualScreens private constructor(
             group: (() -> Set<String>)? = null,
             main: Boolean = false
         ): VirtualScreens? {
-            val known = before.map { it.name }.toSet()
+            // Windows: the screens of the Virtual Display Driver are there
+            // before, turned off; one of them coming on is the new one, and
+            // only those. Elsewhere a new screen is a new name.
+            val windows = layout as? WindowsLayout
+            val known = (if (windows != null) before.filter { it.enabled } else before).map { it.name }.toSet()
             var found: List<DisplayOutput> = emptyList()
             var now: List<DisplayOutput>? = null
             val deadline = System.currentTimeMillis() + 10_000L
             while (System.currentTimeMillis() < deadline) {
                 now = layout.outputs()
                 found = now?.filter { it.name !in known } ?: emptyList()
+                if (windows != null) {
+                    val driver = windows.last.filter { it.virtual }.map { it.output.name }.toSet()
+                    found = found.filter { it.name in driver }
+                }
                 // More than one new: the one the desktop calls virtual, else the one of the size of the portal.
                 // Plasma calls them Virtual-..., GNOME Meta-...
                 if (found.size > 1) found = found.filter { it.name.startsWith("Virtual", ignoreCase = true) || it.name.startsWith("Meta-") }.ifEmpty { found }
@@ -798,7 +869,7 @@ class VirtualScreens private constructor(
             var v = found[0]
             if (v.width <= 0 || v.height <= 0) v = v.copy(width = logicalW, height = logicalH)
             val made = VirtualScreens(layout, v, now.filter { it.name != v.name }, alive, onEvent, onMap, confirmer, onEnd, group)
-            if (group == null && !made.startGuard()) onEvent("virtual screen: no guard process (bash not found): only this screen is not available")
+            if (group == null && !made.startGuard()) onEvent("virtual screen: no guard process could start: only this screen is not available")
             made.wantMain = main
             made.worker.execute {
                 made.place(side, rel)

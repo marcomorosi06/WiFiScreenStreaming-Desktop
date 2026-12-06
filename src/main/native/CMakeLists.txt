@@ -24,6 +24,9 @@ project(wfss_native C)
 #                 captures a Linux screen any other way)
 #   wfss_input    typing any character without the clipboard, and the
 #                 keystore of the system (Windows, macOS)
+#   wfss_screens  the screens of Windows and the new screens of the Virtual
+#                 Display Driver, installed apart by the person (Windows
+#                 only: never built elsewhere)
 option(WFSS_REQUIRE_WAYLAND "Fail when the Wayland capture cannot be built" ON)
 
 # Objective-C only on macOS (ScreenCaptureKit).
@@ -219,6 +222,19 @@ if(WIN32 OR APPLE)
     endif()
     wfss_harden(wfss_input)
     set_target_properties(wfss_input PROPERTIES
+        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/output"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/output"
+    )
+endif()
+
+# -- wfss_screens (Windows) -------------------------------------------------------
+if(WIN32)
+    add_library(wfss_screens SHARED wfss_screens_win.c)
+    target_include_directories(wfss_screens PRIVATE ${JNI_INCLUDE_DIRS})
+    target_link_libraries(wfss_screens PRIVATE user32)
+    set_target_properties(wfss_screens PROPERTIES PREFIX "" OUTPUT_NAME "wfss_screens")
+    wfss_harden(wfss_screens)
+    set_target_properties(wfss_screens PROPERTIES
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/output"
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/output"
     )

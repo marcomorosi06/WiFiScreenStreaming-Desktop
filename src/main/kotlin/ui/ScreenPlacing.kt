@@ -81,6 +81,8 @@ internal fun sideSpot(physical: List<DisplayOutput>, others: List<DisplayOutput>
  * "DisplayPort 2", "Built-in screen". Unknown names are shown as they are.
  */
 fun outputTitle(name: String): String {
+    // Windows: DISPLAY1 and the like, named from what the last reading said.
+    WindowsLayout.title(name)?.let { return it }
     val parts = name.split('-').filter { it.isNotEmpty() }
     if (parts.isEmpty()) return name
     val kind = parts[0].uppercase()

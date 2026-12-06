@@ -210,7 +210,8 @@ private fun ThisPcDetail(state: AppState) {
             FigureTile("Bitrate", "%.1f Mbps".format(s.mbps), s.encoder, Modifier.weight(1f))
         }
     }
-    if (LinuxDesktop.isLinux) ScreenSetup(state)
+    // Windows too, where wfss_screens is loaded: new screens with the Virtual Display Driver.
+    if (LinuxDesktop.isLinux || VddSetup.possible) ScreenSetup(state)
     FactRow(Icons.Rounded.Visibility, "Who may watch", "only your paired devices, each as you set it in Devices")
     FactRow(Icons.Rounded.GraphicEq, "Sound", if (o.audioInternal) "sent with the picture" else "off (Settings, Sound)")
 }

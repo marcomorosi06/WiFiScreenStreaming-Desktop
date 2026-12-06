@@ -19,8 +19,11 @@ what this program does differently from the specification.
    stderr unless debugging was asked for, because a desktop session may
    keep the stderr of its programs). The only files it writes are the
    settings and the archive of WFSS (the pairs), sealed with a key kept by
-   the system's keystore (section 6). It never connects to the Internet
-   and never starts another program.
+   the system's keystore (section 6). It never connects to the Internet.
+   The only programs it starts are the few of the new screens, by full
+   path and with checked arguments (section 2, native code), and on
+   Windows winget, only when the person asks to install or remove the
+   Virtual Display Driver (winget, not this program, downloads it).
 2. **Security.** The protocol is decided in the native host only, never
    in the interface. Nothing is let in by default that the person did not
    choose; every question names who asks and what a yes allows, and takes
@@ -91,6 +94,10 @@ line differs), and so is `native/wfss-host`.
 | `VirtualScreens.kt` | `DisplayLayout` (KdeLayout), `VirtualScreens`, `ScreenConfirmer` (the question is drawn by ui/DesktopUI) | Extend and Only WFSS on Linux: the virtual screen of the portal, its place, the physical screens off and always back (guard process, timeout, watchdog); in a group (One each) one per device, no guard, places computed on the screens as they are now |
 | `ScreensOff.kt` | - | each-only: the physical screens off while a device watches its screen, with the safeguards of Only WFSS (a guard for each time, a question, back by themselves) |
 | `Mosaic.kt` | `ScreenCapture` (MosaicCapture), `MosaicLayout` | One each: the virtual screens of the devices composed side by side into one picture (cells 16:9 in one row, stable places), the waiting and free cells drawn with Java2D |
+| `WindowsLayout.kt` | `DisplayLayout` (WindowsLayout), `WinScreens` | Windows only: the screens of Windows through `wfss_screens.dll`; the screens of the Virtual Display Driver told apart (monitor MTT1337, adapter MttVDD); names for people (`title`); the guard is rundll32 with `WfssGuard` |
+| `NewScreens.kt` | `NewScreen` (WaylandSession on Linux, VddScreen on Windows), `ScreenCapture` (FollowingCapture) | one new screen of a sharing whatever the system; on Windows a screen of the driver turned on for the sharing and off after it, captured with gdigrab and followed when moved |
+| `VddSetup.kt` | - | Windows only: installs or removes the Virtual Display Driver with winget, only after the button and the yes of `ui/DriverSetup` |
+| `../ui/DriverSetup.kt` | - | Windows only: the card of the driver on the Share page and the question before installing it |
 | `KeyVault.kt` | `DesktopArchive`, `NativeVault` | the directory of the archive and K_arch: the Secret Service on Linux, the Keychain on macOS, DPAPI on Windows |
 
 Native code in `src/main/native`:
@@ -99,6 +106,7 @@ Native code in `src/main/native`:
 | ---- | ------- | ------- |
 | `audio_engine.c`, `audio_engine_mac.m` | `audio_engine` | all: the loopback, and the opt-in mute through the system's audio API; Linux and Windows: the list of output devices and the loopback of a chosen one (virtual cable); Linux: module-null-sink through the PulseAudio client API |
 | `wfss_wayland.c` | `wfss_wayland` | Linux (required): portal (a RemoteDesktop session of its own for every grant, persist mode 0), PipeWire, notifications, the archive key in the Secret Service (libsecret, required), the `LockedHint` of logind |
+| `wfss_screens_win.c` | `wfss_screens` | Windows only (never built elsewhere): reads, arranges, turns on and off the screens of Windows (ChangeDisplaySettingsEx); `PING` and `SETDISPLAYCOUNT` to the Virtual Display Driver through its named pipe (SECURITY_IDENTIFICATION); `WfssGuard`, run by rundll32, puts the screens back after 6 s of silence |
 | `wfss_input.c` | `wfss_input` | Windows, macOS: typing without the clipboard, DPAPI / Keychain, the lock of the screen |
 | `native/wfss-host` (Rust) | `wfss_host` | all: the protocol; built by `buildWfssHost` with cargo, copied into the resources by `copyWfssHost` |
 
@@ -116,6 +124,13 @@ digits, `-` and `_` (any other name: nothing is changed) and of the modes
 GNOME itself gave; and `bash` with a fixed script (the guard of Only
 WFSS), which receives the same command as arguments, never as text of the
 script.
+On Windows it runs two programs, by full path only: `rundll32.exe` of
+`%SystemRoot%\System32` with `WfssGuard` of the loaded `wfss_screens.dll`
+(the guard; the restoring command is one argument made of the checked
+names `DISPLAYn` and numbers), and, only after the person presses Install
+or Remove and says yes, winget of this user
+(`%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe`) with fixed arguments
+and the fixed id of the driver's package.
 
 ### app/
 
@@ -285,6 +300,13 @@ The files of the previous protocol (`identity.key`, `devices.tsv`,
   a transient desktop notification says who; the desktop's own
   screen-sharing indicator shows that the screen is shared. The window
   never minimises itself when control starts.
+- **Windows, new screens**: the Virtual Display Driver is installed only
+  by the person (a button, then a question that explains it; winget, then
+  the permission of Windows). Its pipe is open to every program of the PC,
+  as the driver makes it: through it a program can change how many
+  virtual screens there are, not see them. This program sends it only
+  `PING` and `SETDISPLAYCOUNT`, asks for more screens only when needed,
+  never for fewer, and turns its screens on only for a sharing.
 - **Linux**: Wayland only (section 8).
 
 ## 8. Linux: Wayland only

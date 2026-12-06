@@ -13,6 +13,7 @@
 -keep class NativeVault { *; }
 -keep class NativeInput { *; }
 -keep class WaylandNative { *; }
+-keep class WinScreens { *; }
 
 # ---------------------------------------------------------------- ZXing
 # The QR code of the pairing window. ZXing reads its options with

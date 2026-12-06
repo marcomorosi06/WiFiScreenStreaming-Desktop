@@ -265,6 +265,89 @@ All notable changes to WiFi Screen Streaming (Desktop).
   counts as gone, `WaylandSession.lost`), and the screens are read only as
   a backstop every 30 s. The other safeguards are unchanged.
 
+### New screens on Windows, part 3: the page, the driver, the documents
+
+- Share > This PC is now on Windows too (where `wfss_screens` loads), with
+  the same three questions and the map as on Linux.
+- `ui/DriverSetup.kt`: when the Virtual Display Driver is missing, a card
+  says what it is for and offers "Install the driver". Before anything
+  happens a question explains it in plain words: what it is (free, open
+  source, MIT, by the VirtualDrivers project, not part of this program,
+  removable from Settings > Apps), how it gets here (winget, from its
+  official source; Windows asks for the permission), privacy (it sends
+  nothing; its screens are on only while sharing), and what is good to
+  know (other programs on the PC can tell it how many virtual screens to
+  have, which does not let them see the screens; when that number
+  changes the screens blink). "Not now" is the easy answer. Installing
+  shows a progress bar, then Ready; refused, failed, or no winget each
+  say so simply, with Try again or the page of the driver. Once
+  installed, one quiet line with About and Remove (not while sharing).
+  Motion: a short fade with a slight scale between the steps, the size
+  following with a spring, and the tick of Ready popping in once.
+- `platform/VddSetup.kt`: runs winget of this user from its fixed place
+  (`%LOCALAPPDATA%\Microsoft\WindowsApps`, never through PATH) with fixed
+  arguments and the fixed package id `VirtualDrivers.Virtual-Display-Driver`
+  from the winget source, only after the button and the yes; then waits
+  for the driver to answer and turns off the screen the driver turns on at
+  first. Only the last lines of winget's output go to the event list.
+- `DisplayLayouts.supported` is a state of the window, read again every
+  5 s off the thread of the window, and at once after installing or
+  removing the driver: the page follows by itself.
+- The screens of Windows have names for people: "Screen 2", with the model
+  of the monitor when Windows knows it, and "Virtual screen 3" for the
+  driver's (`WindowsLayout.title`), instead of DISPLAY2.
+- Words: "On KDE Plasma, GNOME 47 or later, and Windows, for now."; on
+  Windows without the driver, "Needs a small free driver: see below.". A
+  greyed-out choice is no longer written in red.
+- THIRD_PARTY_NOTICES (the driver and winget, used, not shipped), README,
+  BUILDING, ARCHITECTURE updated.
+
+### New screens on Windows, part 2: capture and the modes
+
+- `platform/NewScreens.kt`: one new screen of a sharing, whatever the
+  system (`NewScreen`): the portal session on Linux (WaylandSession), a
+  screen of the Virtual Display Driver on Windows (`VddScreen`). The
+  driver's screens are there all the time, turned off; one is turned on
+  for a sharing (to the right of everything, then placed as on Linux) and
+  off again at the end. When more are needed the driver is asked for more
+  once (its screens blink as it starts again), never for fewer; screens
+  that Windows turns on by itself then are turned off again; the screens
+  of the driver the person keeps on for their own use are left alone.
+- One for everyone, Only WFSS, One for each device (the driver gets 4
+  screens at the start of the sharing, one blink), the map, the main
+  screen and the screens of this PC turned off all work on Windows with
+  the same code as on Linux; the guard of Windows puts the screens back if
+  the program dies.
+- `FollowingCapture`: a new screen of Windows is captured with gdigrab,
+  which works on every card and in virtual machines, and followed when it
+  is moved on the map (read every second, the capture opened again there).
+- The new screen is told apart among the screens of Windows as one of the
+  driver's that came on (on Linux, still a new name).
+- `wfss_screens`: when the main screen is turned off, another one that
+  stays on becomes the main one (Windows refuses the change otherwise).
+- New screens are offered on Windows when the driver is installed and
+  answers (checked again every 5 s, so installing it while the program
+  runs is seen).
+
+### New screens on Windows, part 1: the base
+
+Parts 1 and 2 are in; the words and the look of the Share page for Windows,
+the help to install the driver and the documents come in part 3.
+
+- `src/main/native/wfss_screens_win.c` (Windows only, never built on Linux
+  or macOS): reads the screens of Windows, turns them on and off, moves
+  them and chooses the main one (ChangeDisplaySettingsEx, the main screen
+  kept at 0,0), sends the two commands the program uses (PING,
+  SETDISPLAYCOUNT) to the Virtual Display Driver through its named pipe,
+  and holds WfssGuard, the guard of Windows, run by rundll32.
+- `platform/WindowsLayout.kt`: the DisplayLayout of Windows on that
+  library; the screens of the driver are told apart by their monitor
+  (MTT1337) or adapter (MttVDD).
+- The guard is now asked of the layout (`DisplayLayout.guardArgv`): bash
+  with the same fixed script on Linux, rundll32 with WfssGuard on Windows.
+- The Virtual Display Driver (VirtualDrivers, MIT) is not part of this
+  program and is never downloaded by it on its own.
+
 ### Closing the window quits, by default
 
 - "Closing the window keeps the program running" is now off by default on

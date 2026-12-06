@@ -219,6 +219,21 @@ Network > your connection), not "Public", or the firewall blocks it.
 
 Written under `build\compose\binaries\`.
 
+### 8. New screens (optional, to try them)
+
+Nothing more to build: `wfss_screens.dll` (`src/main/native/wfss_screens_win.c`)
+is built by CMake with the other libraries, only on Windows. The screens
+come from the Virtual Display Driver, which is not part of this project:
+run the program, open *Share > This PC*, press **Install the driver** and
+say yes (winget, then the permission of Windows). Or by hand:
+
+```powershell
+winget install --id VirtualDrivers.Virtual-Display-Driver --exact --source winget
+winget uninstall --id VirtualDrivers.Virtual-Display-Driver --exact   # to remove it
+```
+
+In a virtual machine the new screens work too (the capture is gdigrab).
+
 ---
 
 ## macOS 13 or newer

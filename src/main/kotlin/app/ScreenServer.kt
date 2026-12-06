@@ -59,7 +59,8 @@ class ScreenServer(
         private set
 
     private val lock = Any()
-    private var wayland: WaylandSession? = null
+    /** The shared screen of the desktop: a portal session (Linux), or a new screen (Linux, Windows); null for a monitor of Windows or macOS. */
+    private var wayland: NewScreen? = null
     private var source: WfssVideoSource? = null
     private var encoderName: String? = null
     private var nativeW = 0
@@ -235,6 +236,16 @@ class ScreenServer(
     }
 
     private fun prepareVideo(): Boolean {
+        if (!LinuxDesktop.isLinux && opt.screenMode != SCREEN_MIRROR) {
+            // Windows: the new screens of the Virtual Display Driver.
+            if (!DisplayLayouts.supported) {
+                onEvent("new screens: not available here (Windows needs the Virtual Display Driver): this screen instead")
+            } else if (isEachMode(opt.screenMode)) {
+                prepareEach()?.let { return it }
+            } else {
+                openVirtual()?.let { made -> synchronized(lock) { wayland = made } }
+            }
+        }
         if (LinuxDesktop.isLinux) {
             onEvent("capture: ${LinuxDesktop.describe()}")
             if (isEachMode(opt.screenMode)) prepareEach()?.let { return it }
@@ -268,7 +279,7 @@ class ScreenServer(
      */
     private fun prepareEach(): Boolean? {
         val layout = DisplayLayouts.find() ?: run {
-            onEvent("one each: not available on this desktop yet (KDE Plasma, GNOME 47 or later): mirroring instead")
+            onEvent("one each: not available on this desktop yet (KDE Plasma, GNOME 47 or later, Windows with the Virtual Display Driver): mirroring instead")
             return null
         }
         if (layout.outputs() == null) {
@@ -280,6 +291,8 @@ class ScreenServer(
             return false
         }
         encoderName = name
+        // Windows: the driver gets its screens for One each at once (one blink), not one by one.
+        NewScreens.reserve(MosaicLayout.MAX_CELLS, onEvent)
         val m = MosaicCapture(onEvent) { w, h -> mosaicResized(w, h) }
         val made = try {
             DesktopVideoSource(opt, Wfss.CODEC_H264, m, name, onEvent)
@@ -355,16 +368,16 @@ class ScreenServer(
      * A new virtual screen (extend, only), or null to share a monitor as
      * usual. Nothing of the layout of this PC changes when it fails.
      */
-    private fun openVirtual(): WaylandSession? {
+    private fun openVirtual(): NewScreen? {
         val layout = DisplayLayouts.find() ?: run {
-            onEvent("virtual screen: not available on this desktop yet (KDE Plasma, GNOME 47 or later): mirroring instead")
+            onEvent("virtual screen: not available on this desktop yet (KDE Plasma, GNOME 47 or later, Windows with the Virtual Display Driver): mirroring instead")
             return null
         }
         val before = VirtualScreens.snapshot(layout) ?: run {
             onEvent("virtual screen: the screens of this PC cannot be read (${layout.label}): mirroring instead")
             return null
         }
-        val portal = WaylandSession.openVirtual(onEvent) { isRunning } ?: run {
+        val portal = NewScreens.open(onEvent) { isRunning } ?: run {
             onEvent("virtual screen: the desktop made none: mirroring instead")
             return null
         }
@@ -420,9 +433,10 @@ class ScreenServer(
             if (gpu == null) onEvent("route: the graphics card route did not open, back to the normal one")
         }
         gpu ?: run {
-            val capture = if (LinuxDesktop.isLinux) {
-                val portal = synchronized(lock) { wayland } ?: throw IllegalStateException("the screen was not shared")
-                portal.capture(opt.fps) ?: throw IllegalStateException("the Wayland screen did not start")
+            val shared = synchronized(lock) { wayland }
+            val capture = if (LinuxDesktop.isLinux || shared != null) {
+                val portal = shared ?: throw IllegalStateException("the screen was not shared")
+                portal.capture(opt.fps) ?: throw IllegalStateException("the shared screen did not start")
             } else {
                 GrabberCapture.open(opt)
             }

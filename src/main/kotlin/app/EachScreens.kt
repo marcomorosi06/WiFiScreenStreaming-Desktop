@@ -88,7 +88,7 @@ class EachScreens(
     private val mainKey: () -> String = { "" }
 ) {
     private class Tile(val cell: Long, @Volatile var viewer: Long, val device: String?, @Volatile var name: String) {
-        @Volatile var session: WaylandSession? = null
+        @Volatile var session: NewScreen? = null
         @Volatile var screens: VirtualScreens? = null
         @Volatile var leftAt = 0L
         @Volatile var gone = false
@@ -236,7 +236,7 @@ class EachScreens(
             drop(t, "not made")
             return
         }
-        val session = WaylandSession.openVirtual(onEvent) { running() && !closed && !t.gone } ?: run {
+        val session = NewScreens.open(onEvent) { running() && !closed && !t.gone } ?: run {
             onEvent("one each: the desktop made no screen for ${t.name}")
             drop(t, "not made")
             return

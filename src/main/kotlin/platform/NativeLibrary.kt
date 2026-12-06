@@ -36,6 +36,13 @@ object NativeLibrary {
 
     private val loaded = HashMap<String, String?>()
 
+    /** Where the copy of a loaded library lives (Windows keeps it while loaded; elsewhere it is gone). */
+    private val paths = HashMap<String, String>()
+
+    /** The file of a loaded library, while it is there (Windows): for rundll32 (WindowsLayout). */
+    @Synchronized
+    fun pathOf(name: String): String? = paths[name]?.takeIf { File(it).isFile }
+
     val os: String = System.getProperty("os.name", "").lowercase().let {
         when {
             it.contains("win") -> "windows"
@@ -68,7 +75,7 @@ object NativeLibrary {
             } else {
                 var last: String? = "no folder to unpack $file into"
                 for (folder in folders()) {
-                    val failed = tryLoad(folder, file, bytes)
+                    val failed = tryLoad(folder, file, bytes) { paths[name] = it }
                     last = failed
                     if (failed == null) break
                 }
@@ -81,7 +88,7 @@ object NativeLibrary {
         return failure
     }
 
-    private fun tryLoad(folder: File, file: String, bytes: ByteArray): String? {
+    private fun tryLoad(folder: File, file: String, bytes: ByteArray, onLoaded: (String) -> Unit = {}): String? {
         var copy: Path? = null
         return try {
             val suffix = "-" + file
@@ -95,6 +102,7 @@ object NativeLibrary {
             }
             Files.write(copy, bytes)
             System.load(copy.toAbsolutePath().toString())
+            onLoaded(copy.toAbsolutePath().toString())
             null
         } catch (e: Throwable) {
             e.message ?: e.javaClass.simpleName

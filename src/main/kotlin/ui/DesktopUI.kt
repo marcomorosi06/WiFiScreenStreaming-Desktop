@@ -265,6 +265,11 @@ private fun Questions(state: AppState) {
         )
         return
     }
+    // Windows: the question before installing the Virtual Display Driver (ui/DriverSetup).
+    if (DriverTask.asking) {
+        DriverConsent(state)
+        return
+    }
     state.controlWarning?.let { proceed ->
         Question(
             title = "Remote control",
@@ -481,7 +486,7 @@ private fun WindowPanel(state: AppState, w: PairWindow) {
 }
 
 @Composable
-private fun Scrim(content: @Composable () -> Unit) {
+internal fun Scrim(content: @Composable () -> Unit) {
     Box(
         Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f))
             // Only to keep the clicks off the page below: no hover or press
@@ -493,7 +498,7 @@ private fun Scrim(content: @Composable () -> Unit) {
 
 /** The card of a question: the M3 dialog shape, a step above the panes. */
 @Composable
-private fun Dialog(content: @Composable () -> Unit) {
+internal fun Dialog(content: @Composable () -> Unit) {
     Surface(
         modifier = Modifier.widthIn(max = 560.dp),
         shape = RoundedCornerShape(28.dp),

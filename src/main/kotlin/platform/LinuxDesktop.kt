@@ -286,7 +286,7 @@ class WaylandSession private constructor(
     val canControl: Boolean,
     private val logicalWidth: Int,
     private val logicalHeight: Int
-) {
+) : NewScreen {
 
     private val gate = ReentrantReadWriteLock()
     private var closed = false
@@ -314,7 +314,7 @@ class WaylandSession private constructor(
      * the panel, say) or its picture stopped for good: a cheap check, made
      * every second by the virtual screens instead of reading the screens.
      */
-    val alive: Boolean
+    override val alive: Boolean
         get() = !lost && gate.read { !closed && WaylandNative.nativeAlive(handle) }
 
     internal inline fun <T> withHandle(block: (Long) -> T): T? = gate.read {
@@ -325,7 +325,7 @@ class WaylandSession private constructor(
      * Starts the picture for one session. The capture of a previous session
      * must have been closed by then: only one stream at a time.
      */
-    fun capture(fps: Int): ScreenCapture? {
+    override fun capture(fps: Int): ScreenCapture? {
         synchronized(leaseLock) {
             val deadline = System.currentTimeMillis() + 3_000L
             while (lease != null && System.currentTimeMillis() < deadline) leaseLock.wait(100)
@@ -354,7 +354,7 @@ class WaylandSession private constructor(
     }
 
     /** Coordinates the portal takes for absolute pointer positions. */
-    fun pointerSpace(): Pair<Double, Double>? {
+    override fun pointerSpace(): Pair<Double, Double>? {
         val w = if (logicalWidth > 0) logicalWidth else streamWidth
         val h = if (logicalHeight > 0) logicalHeight else streamHeight
         return if (w > 0 && h > 0) w.toDouble() to h.toDouble() else null
@@ -400,7 +400,7 @@ class WaylandSession private constructor(
      * begins; the capture still running is given time to let go of its last
      * frame before the memory behind it is wiped and freed.
      */
-    fun close() {
+    override fun close() {
         val toClose = gate.write {
             if (closed) return
             closed = true

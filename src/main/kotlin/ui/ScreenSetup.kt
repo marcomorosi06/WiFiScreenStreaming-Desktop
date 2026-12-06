@@ -74,7 +74,8 @@ import androidx.compose.ui.unit.dp
 /*
  * Module: ui/screen-setup
  *
- * The screen for the viewers, on the Share page (Linux), as three plain
+ * The screen for the viewers, on the Share page (Linux, and Windows with the
+ * Virtual Display Driver: ui/DriverSetup), as three plain
  * questions instead of a list of modes:
  *
  *   1. What do they see? This screen (mirror), or new screens of their own.
@@ -90,13 +91,24 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun ScreenSetup(state: AppState) {
     val o = state.options
-    // New screens need a desktop whose screens can be read and set (KDE Plasma for now):
-    // elsewhere they are greyed out, and a mode kept from another desktop shows as This screen.
+    // New screens need a desktop whose screens can be read and set (KDE Plasma, GNOME 47 or
+    // later, Windows with the Virtual Display Driver): elsewhere they are greyed out, and a
+    // mode kept from another desktop shows as This screen.
     val supported = DisplayLayouts.supported
+    val windows = VddSetup.possible
+    // Windows: the driver may be installed or removed while the page is open.
+    if (windows) {
+        LaunchedEffect(Unit) {
+            while (true) {
+                kotlinx.coroutines.delay(5_000)
+                DisplayLayouts.supported
+            }
+        }
+    }
     val virtual = supported && o.screenMode != SCREEN_MIRROR
     val each = isEachMode(o.screenMode)
     val off = isOffMode(o.screenMode)
-    LaunchedEffect(Unit) { if (!state.running && supported) state.refreshScreenPreview() }
+    LaunchedEffect(supported) { if (!state.running && supported) state.refreshScreenPreview() }
     val canMake = supported && (state.screenPreview != null || (state.running && virtual))
     fun set(v: Boolean = virtual, e: Boolean = each, f: Boolean = off) = state.update(o.copy(screenMode = screenModeOf(v, e, f)))
 
@@ -113,12 +125,17 @@ fun ScreenSetup(state: AppState) {
                 title = "New screens",
                 line = when {
                     canMake -> "They get screens of their own, next to yours. No control."
-                    !supported -> "Only on KDE Plasma, and GNOME 47 or later, for now."
+                    !supported && windows -> "Needs a small free driver: see below."
+                    !supported -> "On KDE Plasma, GNOME 47 or later, and Windows, for now."
+                    windows -> "The screens of this PC cannot be read right now."
                     else -> "The screens of this PC cannot be read (kscreen-doctor, gdctl)."
                 },
                 art = { c -> newArt(c, each) }
             ) { set(v = true) }
         }
+
+        // Windows: the Virtual Display Driver, to install or installed.
+        if (windows) DriverCard(state, supported)
 
         // Control goes with this screen only: never with new screens.
         AnimatedVisibility(visible = !virtual, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
@@ -283,7 +300,10 @@ private fun Arrange(state: AppState, each: Boolean, off: Boolean) {
                     else "Where the new screen goes at Start. Its size is the one the desktop gives it."
                 )
             } else if (state.screenPreview == null) {
-                Hint("The screens of this PC cannot be read here (KDE Plasma with kscreen-doctor, or GNOME 47 or later with gdctl).")
+                Hint(
+                    if (LinuxDesktop.isLinux) "The screens of this PC cannot be read here (KDE Plasma with kscreen-doctor, or GNOME 47 or later with gdctl)."
+                    else "The screens of this PC cannot be read here."
+                )
             }
         }
     }
@@ -344,7 +364,7 @@ private fun ModeCard(modifier: Modifier, selected: Boolean, enabled: Boolean, ti
                 )
             }
             Canvas(Modifier.fillMaxWidth().height(76.dp)) { art(colors) }
-            Text(line, style = MaterialTheme.typography.bodySmall, color = if (enabled) scheme.onSurfaceVariant else scheme.error)
+            Text(line, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
         }
     }
 }
