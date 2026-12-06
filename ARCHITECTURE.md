@@ -96,7 +96,7 @@ line differs), and so is `native/wfss-host`.
 | `Mosaic.kt` | `ScreenCapture` (MosaicCapture), `MosaicLayout` | One each: the virtual screens of the devices composed side by side into one picture (cells 16:9 in one row, stable places), the waiting and free cells drawn with Java2D |
 | `WindowsLayout.kt` | `DisplayLayout` (WindowsLayout), `WinScreens` | Windows only: the screens of Windows through `wfss_screens.dll`; the screens of the Virtual Display Driver told apart (monitor MTT1337, adapter MttVDD); names for people (`title`); the guard is rundll32 with `WfssGuard` |
 | `NewScreens.kt` | `NewScreen` (WaylandSession on Linux, VddScreen on Windows), `ScreenCapture` (FollowingCapture) | one new screen of a sharing whatever the system; on Windows a screen of the driver turned on for the sharing and off after it, captured with gdigrab and followed when moved |
-| `VddSetup.kt` | - | Windows only: installs or removes the Virtual Display Driver with winget, only after the button and the yes of `ui/DriverSetup` |
+| `VddSetup.kt` | - | Windows only: gets the driver's app (Virtual Driver Control) with winget and opens it for Install or Uninstall, waits for the driver, only after the button and the yes of `ui/DriverSetup` |
 | `../ui/DriverSetup.kt` | - | Windows only: the card of the driver on the Share page and the question before installing it |
 | `KeyVault.kt` | `DesktopArchive`, `NativeVault` | the directory of the archive and K_arch: the Secret Service on Linux, the Keychain on macOS, DPAPI on Windows |
 
@@ -130,7 +130,9 @@ On Windows it runs two programs, by full path only: `rundll32.exe` of
 names `DISPLAYn` and numbers), and, only after the person presses Install
 or Remove and says yes, winget of this user
 (`%LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe`) with fixed arguments
-and the fixed id of the driver's package.
+and the fixed id of the package of the driver's app, then that app
+(Virtual Driver Control, where winget put it in `%LOCALAPPDATA%`), opened
+by the shell of Windows so that it can ask for the permission.
 
 ### app/
 

@@ -57,19 +57,24 @@ system and keep their own licences:
 
 | Component | Author | Licence | Used for |
 | --------- | ------ | ------- | -------- |
-| Virtual Display Driver (`VirtualDrivers.Virtual-Display-Driver`, github.com/VirtualDrivers/Virtual-Display-Driver) | the VirtualDrivers project and its contributors | MIT | Windows only: the new screens for the viewers |
+| Virtual Display Driver (github.com/VirtualDrivers/Virtual-Display-Driver) | the VirtualDrivers project and its contributors | MIT | Windows only: the new screens for the viewers |
+| Virtual Driver Control (winget `VirtualDrivers.Virtual-Display-Driver`, github.com/VirtualDrivers/Virtual-Driver-Control) | the VirtualDrivers project and its contributors | MIT | Windows only: the project's app that installs and removes the driver |
 
 The driver is not part of this program: no file of it is in the sources,
 the jar or the packages, and it is never downloaded by the program on its
 own. When the person asks for it (Share > This PC, Install the driver,
 then Install in the question that explains it), the program runs winget,
-which downloads the signed installer from the winget source and checks its
-hash; Windows asks the person for the permission. By installing, the
-person accepts the driver's MIT licence, as the question says. The
+which downloads the project's own app, Virtual Driver Control (VirtualDrivers,
+MIT), from the winget source and checks its hash, and then opens that app:
+the person presses Install there and Windows asks for the permission. By
+installing, the person accepts the driver's MIT licence, as the question
+says. The app stays in the profile of the user (winget adds its folder of
+command aliases to PATH, as it does for every such package) and is removed
+with winget after the driver is removed with Remove. The
 program talks to the driver only through the driver's own named pipe
 (`MTTVirtualDisplayPipe`), with two commands: `PING` and `SETDISPLAYCOUNT`;
 no code of the driver is copied or linked. It can be removed with Remove
-on the same page, or in Windows Settings > Apps.
+on the same page (which opens Virtual Driver Control for Uninstall).
 
 ## Licence texts
 

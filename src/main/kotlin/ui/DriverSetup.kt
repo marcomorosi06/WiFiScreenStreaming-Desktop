@@ -90,7 +90,11 @@ import javax.swing.SwingUtilities
 
 /** Where the installation is: a state of the window, kept while the program runs. */
 object DriverTask {
-    enum class Step { IDLE, WORKING, DONE, REFUSED, NO_WINGET, FAILED, REMOVED }
+    /**
+     * WORKING: winget fetches the driver's app. IN_APP: the app is open and
+     * the person presses Install (or Uninstall) there.
+     */
+    enum class Step { IDLE, WORKING, IN_APP, DONE, CANCELLED, NO_WINGET, NO_APP, FAILED, REMOVED }
 
     var step by mutableStateOf(Step.IDLE)
         private set
@@ -111,14 +115,27 @@ object DriverTask {
 
     fun remove(state: AppState) = work(state, false)
 
+    /** Stops waiting for the app (the app itself stays open: closing it is the person's). */
+    fun cancel() {
+        VddSetup.cancelled = true
+    }
+
+    /** Opens the app again, if the person closed it. */
+    fun reopen(state: AppState) {
+        val t = Thread { VddSetup.reopen { line -> SwingUtilities.invokeLater { state.say("driver: $line") } } }
+        t.isDaemon = true
+        t.start()
+    }
+
     private fun work(state: AppState, install: Boolean) {
-        if (step == Step.WORKING) return
+        if (step == Step.WORKING || step == Step.IN_APP) return
         installing = install
         step = Step.WORKING
         val t = Thread {
             val note: (String) -> Unit = { line -> SwingUtilities.invokeLater { state.say("driver: $line") } }
             val r = try {
-                if (install) VddSetup.install(note) else VddSetup.uninstall(note)
+                val inApp = { SwingUtilities.invokeLater { step = Step.IN_APP } }
+                if (install) VddSetup.install(note, inApp) else VddSetup.uninstall(note, inApp)
             } catch (e: Exception) {
                 note("stopped: ${e.javaClass.simpleName}")
                 VddSetup.Result.FAILED
@@ -126,8 +143,9 @@ object DriverTask {
             SwingUtilities.invokeLater {
                 step = when (r) {
                     VddSetup.Result.DONE -> if (install) Step.DONE else Step.REMOVED
-                    VddSetup.Result.REFUSED -> Step.REFUSED
+                    VddSetup.Result.CANCELLED -> Step.CANCELLED
                     VddSetup.Result.NO_WINGET -> Step.NO_WINGET
+                    VddSetup.Result.NO_APP -> Step.NO_APP
                     VddSetup.Result.FAILED -> Step.FAILED
                 }
                 state.say(
@@ -160,7 +178,7 @@ fun DriverCard(state: AppState, supported: Boolean) {
     val step = DriverTask.step
     val scheme = MaterialTheme.colorScheme
     // Installed and nothing to say: one quiet line.
-    val quiet = supported && step != DriverTask.Step.WORKING && step != DriverTask.Step.DONE
+    val quiet = supported && step != DriverTask.Step.WORKING && step != DriverTask.Step.IN_APP && step != DriverTask.Step.DONE
     AnimatedContent(
         targetState = quiet,
         transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) using SizeTransform(clip = false) { _, _ -> spring(stiffness = Spring.StiffnessMediumLow) } },
@@ -221,10 +239,22 @@ private fun DriverStep(state: AppState, s: DriverTask.Step) {
         DriverTask.Step.WORKING -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             LinearProgressIndicator(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape))
             Text(
-                if (DriverTask.installing) "Installing. Windows will ask for your permission: it may take a minute."
-                else "Removing. Windows will ask for your permission.",
+                "Getting Virtual Driver Control, the driver's own app, with winget.",
                 style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant
             )
+        }
+        DriverTask.Step.IN_APP -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape))
+            Text(
+                if (DriverTask.installing) "Virtual Driver Control is open: press Install there, then say yes to Windows. This page carries on by itself."
+                else "Virtual Driver Control is open: press Uninstall there, then say yes to Windows. This page carries on by itself.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            if (DriverTask.installing) Hint("If it says that vcruntime140.dll is missing, install the Microsoft Visual C++ Redistributable first.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { DriverTask.reopen(state) }) { Text("Open it again") }
+                TextButton(onClick = { DriverTask.cancel() }) { Text("Cancel") }
+            }
         }
         DriverTask.Step.DONE -> Row(verticalAlignment = Alignment.CenterVertically) {
             // The tick pops in once.
@@ -241,9 +271,10 @@ private fun DriverStep(state: AppState, s: DriverTask.Step) {
         }
         else -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val problem = when (s) {
-                DriverTask.Step.REFUSED -> "Not installed: Windows did not get the permission. You can try again."
-                DriverTask.Step.NO_WINGET -> "winget, the installer of Windows, is not on this PC. You can install the driver from its page."
-                DriverTask.Step.FAILED -> "The installation did not finish. The event list has the details; you can try again."
+                DriverTask.Step.CANCELLED -> "Stopped. Nothing else was changed; you can try again whenever you like."
+                DriverTask.Step.NO_WINGET -> "winget, the installer of Windows, is not on this PC. You can get the driver from its page."
+                DriverTask.Step.NO_APP -> "winget could not get Virtual Driver Control. The event list has the details; you can try again, or use its page."
+                DriverTask.Step.FAILED -> "It did not finish. The event list has the details; you can try again."
                 DriverTask.Step.REMOVED -> "The driver was removed. You can install it again whenever you like."
                 else -> null
             }
@@ -293,12 +324,12 @@ fun DriverConsent(state: AppState) {
                 ConsentPoint(
                     Icons.Rounded.AddToQueue, "What it is",
                     "A free, open-source driver (MIT licence) by the VirtualDrivers project. It lets Windows have extra screens " +
-                        "that exist only in software. It is not part of this app, and you can remove it whenever you like: here or in Settings > Apps."
+                        "that exist only in software. It is not part of this app, and you can remove it whenever you like with Remove on this page."
                 )
                 ConsentPoint(
                     Icons.Rounded.Download, "How it gets here",
-                    "Through winget, the installer of Windows, from its official source, which checks the download. " +
-                        "Windows then asks for your permission, because drivers need it."
+                    "winget, the installer of Windows, gets the driver's own app, Virtual Driver Control, from its official source and checks it. " +
+                        "In that app you press Install, and Windows asks for your permission, because drivers need it."
                 )
                 ConsentPoint(
                     Icons.Rounded.Shield, "Your privacy",

@@ -273,7 +273,7 @@ All notable changes to WiFi Screen Streaming (Desktop).
   says what it is for and offers "Install the driver". Before anything
   happens a question explains it in plain words: what it is (free, open
   source, MIT, by the VirtualDrivers project, not part of this program,
-  removable from Settings > Apps), how it gets here (winget, from its
+  removable with Remove), how it gets here (winget, from its
   official source; Windows asks for the permission), privacy (it sends
   nothing; its screens are on only while sharing), and what is good to
   know (other programs on the PC can tell it how many virtual screens to
@@ -306,6 +306,19 @@ All notable changes to WiFi Screen Streaming (Desktop).
   driver is installed.
 - THIRD_PARTY_NOTICES (the driver and winget, used, not shipped), README,
   BUILDING, ARCHITECTURE updated.
+
+### The driver is installed through its own app
+
+- The winget package `VirtualDrivers.Virtual-Display-Driver` is the
+  project's app, Virtual Driver Control, not the driver: after winget the
+  driver did not answer ("not installed"). Now Install gets the app with
+  winget (if it is not there yet), opens it, and the page says to press
+  Install there and say yes to Windows; it carries on by itself when the
+  driver answers, with "Open it again" and "Cancel" (waits 15 minutes at
+  most). Remove opens the app for Uninstall, waits for the driver to go,
+  then removes the app with winget. The words of the question, the
+  notices, README, BUILDING and ARCHITECTURE say so; a hint names the
+  Visual C++ Redistributable the driver needs.
 
 ### New screens on Windows, part 2: capture and the modes
 

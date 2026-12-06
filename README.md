@@ -44,7 +44,7 @@ This application allows you to send your PC's screen to any device on the same l
 
 # 🖥️ Platform Support
 
-- **Windows** 10 and 11: capture with gdigrab or Desktop Duplication (ddagrab), hardware encoders (NVIDIA, Intel, AMD) or software. New screens for the viewers need the free [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) (MIT, not part of this program): *Share > This PC* installs it with winget when you ask, after explaining what it is, and removes it the same way.
+- **Windows** 10 and 11: capture with gdigrab or Desktop Duplication (ddagrab), hardware encoders (NVIDIA, Intel, AMD) or software. New screens for the viewers need the free [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) (MIT, not part of this program): *Share > This PC* gets its official app, Virtual Driver Control, with winget when you ask (after explaining what it is) and opens it: you press Install there. Remove works the same way.
 - **macOS** 13 or newer: capture with AVFoundation, VideoToolbox encoder.
 - **Linux: Wayland only.** The screen is shared through the desktop's own dialog (xdg-desktop-portal, PipeWire), and mouse and keyboard only if you allow it there. **The program refuses to run on X11**, and never uses XWayland: on X11 any program can read the screen and the keyboard of every other one. GNOME, KDE Plasma, Sway, Hyprland and most desktops offer a Wayland session on the login screen.
 
@@ -53,7 +53,7 @@ This application allows you to send your PC's screen to any device on the same l
 # Privacy
 
 - **Local network only.** WFSS listens only on the Wi-Fi, Ethernet, USB and hotspot interfaces of this PC (never on VPNs, virtual machines, containers or mobile data): TCP 14114 for the control channel, UDP 14115 for the media, UDP 14114 for the probes and the pairing of WFAS v3. It never connects to the Internet: no updates, no statistics, no crash reports. Names are never looked up. *Settings > Network* can narrow it to one interface.
-- **One exception, only if you ask:** on Windows, *Install the driver* runs winget, the installer of Windows, which downloads the Virtual Display Driver from its official source. The program itself still connects to nothing.
+- **One exception, only if you ask:** on Windows, *Install the driver* runs winget, the installer of Windows, which downloads the driver's official app (Virtual Driver Control) from its official source. The program itself still connects to nothing.
 - **Nothing is announced.** A paired device finds this PC with probes that only the two devices of the pair can make (WFAS v3); there is no mDNS and no list of devices on the network. Only a pairing window with a PIN sends a beacon, for two minutes.
 - **Nothing of a session is ever written.** The screen, the sound and the keyboard pass through memory while a session runs and are wiped when it ends. The event list lives in memory and is gone when the program closes.
 - **What it stores, and nothing else:** the settings, and the archive of WFSS (the pairs: their keys, chains, permissions and the names you gave them), encrypted with a key kept by the Secret Service on Linux (the Keychain on macOS, DPAPI on Windows). A guest pair is never written. *Settings > Privacy* shows the files and erases them all with one button.

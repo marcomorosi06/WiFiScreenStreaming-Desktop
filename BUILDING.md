@@ -225,12 +225,16 @@ Nothing more to build: `wfss_screens.dll` (`src/main/native/wfss_screens_win.c`)
 is built by CMake with the other libraries, only on Windows. The screens
 come from the Virtual Display Driver, which is not part of this project:
 run the program, open *Share > This PC*, press **Install the driver** and
-say yes (winget, then the permission of Windows). Or by hand:
+say yes: winget gets the driver's app, Virtual Driver Control, and the
+program opens it; press **Install** there and say yes to Windows. Or by
+hand (the winget package is that app, not the driver itself):
 
 ```powershell
 winget install --id VirtualDrivers.Virtual-Display-Driver --exact --source winget
-winget uninstall --id VirtualDrivers.Virtual-Display-Driver --exact   # to remove it
+& "$env:LOCALAPPDATA\Microsoft\WinGet\Links\VDD Control.exe"   # then Install (or Uninstall)
 ```
+
+The driver needs the Microsoft Visual C++ Redistributable.
 
 In a virtual machine the new screens work too (the capture is gdigrab).
 

@@ -26,50 +26,127 @@ import java.util.concurrent.TimeUnit
  * Installing and removing the Virtual Display Driver (VirtualDrivers, MIT),
  * only when the person asks for it with the button of the Share page and
  * says yes to the question that explains it. This program does not contain
- * the driver and never downloads it by itself: it runs winget, the package
- * manager of Windows, with the fixed id of the driver's package from the
- * winget source; winget downloads the signed installer, checks its hash,
- * and Windows asks the person for the permission (UAC).
+ * the driver and never downloads anything by itself.
  *
- * winget is run from its fixed place in the profile of this user
- * (%LOCALAPPDATA%\Microsoft\WindowsApps), never through PATH, with fixed
- * arguments only. Its output is drained and only its last lines are kept,
- * for the technical log.
+ * The winget package of the project (fixed id below, winget source) is
+ * the project's own app, Virtual Driver Control (a ZIP that winget
+ * unpacks in the profile of this user and checks against its hash): the
+ * driver itself is installed, and removed, by pressing Install or
+ * Uninstall in that app, which asks Windows for the permission (UAC).
+ * So: winget fetches the app if it is not there, this program opens it,
+ * and waits for the driver to answer (or to stop answering), until the
+ * person cancels. The app stays, to remove the driver later; when the
+ * driver is removed, the app is removed with winget too.
+ *
+ * winget and the app are run from their fixed places in the profile of
+ * this user (%LOCALAPPDATA%), never through PATH, with fixed arguments
+ * only. The app is opened by the shell of Windows (as a double click), so
+ * that Windows can ask for the permission it needs. Only the last lines
+ * of winget's output are kept, for the event list.
  */
 object VddSetup {
-    /** The package of the driver in the winget source: fixed, never taken from outside. */
+    /** The package of the driver's control app in the winget source: fixed, never taken from outside. */
     const val PACKAGE_ID = "VirtualDrivers.Virtual-Display-Driver"
 
     /** Where the driver's project and its licence are, for the button "About the driver". */
     const val PROJECT_URL = "https://github.com/VirtualDrivers/Virtual-Display-Driver"
 
-    /** Installing (download included) gives up after this long. */
+    /** The command alias winget adds for the app (seen: "VDD Control"). */
+    private const val APP_ALIAS = "VDD Control.exe"
+
+    /** Downloading gives up after this long. */
     private const val INSTALL_LIMIT_MIN = 10L
 
-    /** After the installer, how long the driver may take to answer. */
-    private const val ANSWER_WAIT_MS = 30_000L
+    /** How long the person may take in the app before the wait ends by itself. */
+    private const val APP_WAIT_MS = 15 * 60_000L
 
     /** Windows, with wfss_screens.dll loaded: the driver can be used once installed. */
     val possible: Boolean get() = WinScreens.ready
 
+    /** Set by Cancel: the wait for the app ends. */
+    @Volatile
+    var cancelled = false
+
+    private fun localAppData(): String? =
+        System.getenv("LOCALAPPDATA")?.takeIf { it.length in 4..200 && it[1] == ':' && it[2] == '\\' }
+
+    private fun present(f: File): Boolean = Files.exists(f.toPath(), LinkOption.NOFOLLOW_LINKS)
+
     /** winget of this user, or null (older Windows 10, or App Installer removed). */
     fun winget(): File? {
         if (NativeLibrary.os != "windows") return null
-        val base = System.getenv("LOCALAPPDATA")?.takeIf { it.length in 4..200 && it[1] == ':' && it[2] == '\\' } ?: return null
-        val file = File(base, "Microsoft\\WindowsApps\\winget.exe")
+        val base = localAppData() ?: return null
         // An app execution alias: a reparse point that Java may not call a file.
-        return file.takeIf { Files.exists(it.toPath(), LinkOption.NOFOLLOW_LINKS) }
+        return File(base, "Microsoft\\WindowsApps\\winget.exe").takeIf { present(it) }
     }
 
-    enum class Result { DONE, REFUSED, NO_WINGET, FAILED }
+    /** Virtual Driver Control as winget put it: its alias, else its .exe in the package folder. */
+    fun controlApp(): File? {
+        if (NativeLibrary.os != "windows") return null
+        val base = localAppData() ?: return null
+        File(base, "Microsoft\\WinGet\\Links\\$APP_ALIAS").takeIf { present(it) }?.let { return it }
+        val packages = File(base, "Microsoft\\WinGet\\Packages")
+        val dirs = packages.listFiles { f -> f.isDirectory && f.name.startsWith(PACKAGE_ID + "_") }.orEmpty()
+        for (dir in dirs) {
+            dir.walkTopDown().maxDepth(3)
+                .filter { it.isFile && it.name.endsWith(".exe", ignoreCase = true) }
+                .firstOrNull { it.name.contains("VDC", ignoreCase = true) || it.name.contains("Control", ignoreCase = true) }
+                ?.let { return it }
+        }
+        return null
+    }
+
+    enum class Result { DONE, NO_WINGET, NO_APP, CANCELLED, FAILED }
 
     /**
-     * Installs the driver through winget and waits for it to answer, then
-     * turns off the screen the driver turns on at first (the program turns
-     * on its screens only for a sharing). Blocking: call from a thread.
+     * Gets the driver installed: fetches the app if needed, opens it,
+     * calls [inApp] when the person has to press Install there, and waits
+     * for the driver to answer; then turns off the screen the driver turns
+     * on at first (screens are on only for a sharing). Blocking.
      */
-    fun install(note: (String) -> Unit): Result {
-        val winget = winget() ?: return Result.NO_WINGET
+    fun install(note: (String) -> Unit, inApp: () -> Unit): Result {
+        cancelled = false
+        val layout = WindowsLayout.find() ?: return Result.FAILED
+        if (!layout.driverAnswers()) {
+            val app = controlApp() ?: fetchApp(note) ?: return if (winget() == null) Result.NO_WINGET else Result.NO_APP
+            if (!open(app, note)) return Result.FAILED
+            inApp()
+            if (!waitFor(layout, answering = true)) return if (cancelled) Result.CANCELLED else Result.FAILED
+        }
+        turnOffDriverScreens(layout)
+        DisplayLayouts.recheck()
+        return Result.DONE
+    }
+
+    /**
+     * Gets the driver removed: opens the app (fetched if it was removed),
+     * calls [inApp] when the person has to press Uninstall there, waits for
+     * the driver to go, then removes the app with winget. Blocking.
+     */
+    fun uninstall(note: (String) -> Unit, inApp: () -> Unit): Result {
+        cancelled = false
+        val layout = WindowsLayout.find() ?: return Result.FAILED
+        if (layout.driverAnswers()) {
+            val app = controlApp() ?: fetchApp(note) ?: return if (winget() == null) Result.NO_WINGET else Result.NO_APP
+            if (!open(app, note)) return Result.FAILED
+            inApp()
+            if (!waitFor(layout, answering = false)) return if (cancelled) Result.CANCELLED else Result.FAILED
+        }
+        DisplayLayouts.recheck()
+        winget()?.let { w ->
+            run(listOf(w.path, "uninstall", "--id", PACKAGE_ID, "--exact", "--source", "winget", "--disable-interactivity"), note)
+        }
+        return Result.DONE
+    }
+
+    /** Opens the app again (the button "Open it again"). */
+    fun reopen(note: (String) -> Unit) {
+        controlApp()?.let { open(it, note) }
+    }
+
+    /** winget install of the app; the app, or null. */
+    private fun fetchApp(note: (String) -> Unit): File? {
+        val winget = winget() ?: return null
         val code = run(
             listOf(
                 winget.path, "install",
@@ -81,38 +158,31 @@ object VddSetup {
             ),
             note
         )
-        DisplayLayouts.recheck()
-        val until = System.currentTimeMillis() + ANSWER_WAIT_MS
-        val layout = WindowsLayout.find() ?: return Result.FAILED
-        while (System.currentTimeMillis() < until) {
-            if (layout.driverAnswers()) {
-                turnOffDriverScreens(layout)
-                DisplayLayouts.recheck()
-                return Result.DONE
+        val app = controlApp()
+        if (app == null) note("winget ended with ${hex(code)}; Virtual Driver Control not found")
+        return app
+    }
+
+    /** Opened by the shell of Windows, as a double click: it may ask for the permission of Windows. */
+    private fun open(app: File, note: (String) -> Unit): Boolean = try {
+        java.awt.Desktop.getDesktop().open(app)
+        true
+    } catch (e: Exception) {
+        note("Virtual Driver Control could not be opened: ${e.javaClass.simpleName}")
+        false
+    }
+
+    private fun waitFor(layout: WindowsLayout, answering: Boolean): Boolean {
+        val until = System.currentTimeMillis() + APP_WAIT_MS
+        while (System.currentTimeMillis() < until && !cancelled) {
+            if (layout.driverAnswers() == answering) {
+                // Let the driver settle (its first screen, or its leaving).
+                Thread.sleep(1_500)
+                return true
             }
             Thread.sleep(1_000)
         }
-        note("winget ended with ${hex(code)}; the driver does not answer")
-        // 1602 and 1223: the permission of Windows was not given (MSI, UAC).
-        return if (code == 1602 || code == 1223) Result.REFUSED else Result.FAILED
-    }
-
-    /** Removes the driver through winget; its screens go away with it. Blocking. */
-    fun uninstall(note: (String) -> Unit): Result {
-        val winget = winget() ?: return Result.NO_WINGET
-        val code = run(
-            listOf(winget.path, "uninstall", "--id", PACKAGE_ID, "--exact", "--source", "winget", "--disable-interactivity"),
-            note
-        )
-        DisplayLayouts.recheck()
-        Thread.sleep(1_500)
-        val gone = WindowsLayout.find()?.driverAnswers() != true
-        if (!gone) note("winget ended with ${hex(code)}; the driver still answers")
-        return when {
-            gone -> Result.DONE
-            code == 1602 || code == 1223 -> Result.REFUSED
-            else -> Result.FAILED
-        }
+        return false
     }
 
     /** The screens of the driver that are on: off, as they stay between sharings. */
