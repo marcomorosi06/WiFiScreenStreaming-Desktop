@@ -477,7 +477,8 @@ JNIEXPORT jstring JNICALL Java_WinScreens_nativeShortPath(JNIEnv *env, jclass cl
 /*
  * The device of the Virtual Display Driver: "instance-id<TAB>1<TAB>oemNN.inf"
  * when it is turned on, 0 instead of 1 when it is turned off (disabled),
- * the last field empty when its package is not known; NULL when it is not
+ * the third field empty when its package is not known, then 1 when Windows
+ * waits for a restart of the PC to change it (else 0); NULL when it is not
  * installed. Read only (SetupAPI, no permission needed).
  */
 JNIEXPORT jstring JNICALL Java_WinScreens_nativeVddDevice(JNIEnv *env, jclass cls)
@@ -504,8 +505,11 @@ JNIEXPORT jstring JNICALL Java_WinScreens_nativeVddDevice(JNIEnv *env, jclass cl
         if (!SetupDiGetDeviceInstanceIdW(set, &dev, inst, 256, NULL)) continue;
         ULONG status = 0, problem = 0;
         int on = 1;
+        int restart = 0;
         if (CM_Get_DevNode_Status(&status, &problem, dev.DevInst, 0) == CR_SUCCESS) {
             if ((status & DN_HAS_PROBLEM) && problem == CM_PROB_DISABLED) on = 0;
+            /* A change that Windows completes only at the next start of the PC. */
+            if ((status & DN_NEED_RESTART) || ((status & DN_HAS_PROBLEM) && problem == CM_PROB_NEED_RESTART)) restart = 1;
         }
         /* The package of the driver in the store (oemNN.inf), from its key (readable by users). */
         wchar_t inf[64];
@@ -517,7 +521,7 @@ JNIEXPORT jstring JNICALL Java_WinScreens_nativeVddDevice(JNIEnv *env, jclass cl
             inf[63] = 0;
             RegCloseKey(key);
         }
-        _snwprintf(found, 299, L"%ls\t%d\t%ls", inst, on, inf);
+        _snwprintf(found, 299, L"%ls\t%d\t%ls\t%d", inst, on, inf, restart);
         found[299] = 0;
     }
     SetupDiDestroyDeviceInfoList(set);

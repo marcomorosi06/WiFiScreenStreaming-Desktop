@@ -463,6 +463,11 @@ fun DriverConsent(state: AppState) {
                         "and it does not let them see your screens. When that number changes, your screens blink for a moment."
                 )
                 Text(
+                    "New screens on Windows are experimental: they have not been tried on many PCs yet. Stop always puts your screens back, " +
+                        "and Remove takes the driver away; if something does not work, an issue on GitHub helps.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
                     "By installing you accept the driver's licence (MIT).",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

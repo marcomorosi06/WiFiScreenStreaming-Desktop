@@ -42,7 +42,7 @@ object VddPower {
     private const val HARDWARE_ID = "Root\\MttVDD"
 
     /** The device of the driver: its instance id, whether it is on, its package in the store (oemNN.inf, or ""). */
-    data class Device(val instance: String, val on: Boolean, val inf: String = "")
+    data class Device(val instance: String, val on: Boolean, val inf: String = "", val restart: Boolean = false)
 
     /** The device, or null when the driver is not installed (or not on Windows). */
     fun device(): Device? {
@@ -51,7 +51,7 @@ object VddPower {
         val parts = text.split('\t')
         if (parts.size < 2 || !safeInstance(parts[0])) return null
         val inf = parts.getOrNull(2)?.trim().orEmpty().takeIf { INF.matches(it) }.orEmpty()
-        return Device(parts[0], parts[1] == "1", inf)
+        return Device(parts[0], parts[1] == "1", inf, parts.getOrNull(3) == "1")
     }
 
     /** Names of the display adapters that mean a virtual machine without a graphics card of its own. */
@@ -66,7 +66,8 @@ object VddPower {
         return names.isNotEmpty() && names.all { n -> VM_ADAPTERS.any { n.contains(it, ignoreCase = true) } }
     }
 
-    enum class Result { DONE, SAID_NO, FAILED }
+    /** RESTART: Windows completes the change only at the next start of the PC. */
+    enum class Result { DONE, SAID_NO, RESTART, FAILED }
 
     /** Turns the driver on (the permission of Windows), and waits for it to answer. */
     @Synchronized
@@ -167,10 +168,12 @@ object VddPower {
         val r = elevate(exe, "$verb \"$instance\"", "pnputil $verb $instance", note)
         if (r == Result.SAID_NO) return r
         if (reached()) return Result.DONE
+        if (r == Result.RESTART || device()?.restart == true) return Result.RESTART
         // By the hardware id of the driver instead of its instance (Windows 11 21H2 and later).
         val again = elevate(exe, "$verb /deviceid \"$HARDWARE_ID\"", "pnputil $verb /deviceid", note)
         if (again == Result.SAID_NO) return again
         if (reached()) return Result.DONE
+        if (again == Result.RESTART || device()?.restart == true) return Result.RESTART
         note("pnputil $verb: the driver is still " + if (want) "off" else "on")
         return Result.FAILED
     }
@@ -183,7 +186,9 @@ object VddPower {
             return Result.FAILED
         }
         return when (code) {
-            0, 3010 -> Result.DONE
+            0 -> Result.DONE
+            // ERROR_SUCCESS_REBOOT_REQUIRED: done at the next start of the PC.
+            3010 -> Result.RESTART
             -2 -> {
                 note("$what: Windows did not get the permission")
                 Result.SAID_NO

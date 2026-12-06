@@ -126,6 +126,8 @@ fun ScreenSetup(state: AppState) {
             ModeCard(
                 Modifier.weight(1f), selected = virtual, enabled = canMake,
                 title = "New screens",
+                // Windows: not yet tried on many PCs.
+                badge = if (windows) "Experimental" else null,
                 line = when {
                     canMake -> "They get screens of their own, next to yours. No control."
                     !supported && windows -> "Needs a small free driver: see below."
@@ -340,7 +342,16 @@ private fun EachNotes(state: AppState) {
 
 /** A big choice with a drawing: the card is the button. */
 @Composable
-private fun ModeCard(modifier: Modifier, selected: Boolean, enabled: Boolean, title: String, line: String, art: DrawScope.(ArtColors) -> Unit, onClick: () -> Unit) {
+private fun ModeCard(
+    modifier: Modifier,
+    selected: Boolean,
+    enabled: Boolean,
+    title: String,
+    line: String,
+    art: DrawScope.(ArtColors) -> Unit,
+    badge: String? = null,
+    onClick: () -> Unit
+) {
     val scheme = MaterialTheme.colorScheme
     val back by animateColorAsState(
         when {
@@ -370,7 +381,14 @@ private fun ModeCard(modifier: Modifier, selected: Boolean, enabled: Boolean, ti
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             // Title and drawing greyed; the line stays readable, as it says why.
             Row(Modifier.alpha(shade), verticalAlignment = Alignment.CenterVertically) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                if (badge != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Surface(shape = RoundedCornerShape(8.dp), color = scheme.tertiaryContainer, contentColor = scheme.onTertiaryContainer) {
+                        Text(badge, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+                    }
+                }
+                Spacer(Modifier.weight(1f))
                 Icon(
                     if (selected) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
                     contentDescription = if (selected) "Chosen" else null,

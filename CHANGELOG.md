@@ -265,6 +265,25 @@ All notable changes to WiFi Screen Streaming (Desktop).
   counts as gone, `WaylandSession.lost`), and the screens are read only as
   a backstop every 30 s. The other safeguards are unchanged.
 
+### New screens or nothing on Linux too; restart; Experimental on Windows
+
+- Linux: with New screens chosen on a desktop that can make them (KDE
+  Plasma, GNOME 47 or later), a new screen that does not come (the window
+  of the desktop closed or cancelled, the screens not readable) ends the
+  sharing before anything is sent, as on Windows, instead of sharing this
+  screen; a desktop that cannot make them still shows and shares This
+  screen. One question for every system (`ScreenServer.onNewScreensFailed`,
+  NEW_SCREENS_*): no permission, the desktop made none, a restart needed,
+  or another error, each in plain words, with OK or Use This screen.
+- Windows: when Windows will change the driver only after the PC restarts
+  (pnputil 3010, or the device flagged so: `DN_NEED_RESTART`,
+  `CM_PROB_NEED_RESTART`, read by `nativeVddDevice`), the question says to
+  restart the PC and start again.
+- Windows: New screens carries an "Experimental" label, and the question
+  before installing the driver says so in plain words (not yet tried on
+  many PCs; Stop always puts the screens back, Remove takes the driver
+  away; an issue on GitHub helps).
+
 ### Remove takes the driver away for good, with one permission
 
 - Remove no longer goes through Virtual Driver Control (its Uninstall was

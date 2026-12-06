@@ -265,26 +265,43 @@ private fun Questions(state: AppState) {
         )
         return
     }
-    // Windows: new screens could not start, and so nothing was shared: why, and what to do.
-    state.driverRefused?.let { saidNo ->
+    // New screens could not start, and so nothing was shared: why, and what to do.
+    state.newScreensFailed?.let { kind ->
         Question(
-            title = if (saidNo) "New screens need your permission" else "New screens could not start",
-            lines = if (saidNo) listOf(
-                "The sharing did not start: Windows asked for the permission to turn on the Virtual Display Driver, and it was not given.",
-                "",
-                "The driver is kept off when you are not sharing, so it is never in the way. Turning it on for a sharing, and off after it, needs your permission each time.",
-                "",
-                "Start again and choose Yes, or share This screen instead."
-            ) else listOf(
-                "The sharing did not start: the Virtual Display Driver did not give a new screen. Nothing on this PC was changed.",
-                "",
-                "The event list says what went wrong. You can try again, or share This screen instead."
-            ),
+            title = when (kind) {
+                NEW_SCREENS_SAID_NO -> "New screens need your permission"
+                NEW_SCREENS_RESTART -> "Windows needs a restart first"
+                else -> "New screens could not start"
+            },
+            lines = when (kind) {
+                NEW_SCREENS_SAID_NO -> listOf(
+                    "The sharing did not start: Windows asked for the permission to turn on the Virtual Display Driver, and it was not given.",
+                    "",
+                    "The driver is kept off when you are not sharing, so it is never in the way. Turning it on for a sharing, and off after it, needs your permission each time.",
+                    "",
+                    "Start again and choose Yes, or share This screen instead."
+                )
+                NEW_SCREENS_RESTART -> listOf(
+                    "The sharing did not start: Windows will turn the Virtual Display Driver on again only after the PC restarts (this can happen after it was turned off in Device Manager).",
+                    "",
+                    "Restart the PC and start again. Nothing on this PC was changed."
+                )
+                NEW_SCREENS_DESKTOP -> listOf(
+                    "The sharing did not start: the desktop did not make the new screen. This happens when its window to share the screen is closed or cancelled.",
+                    "",
+                    "Start again and allow it in the window of the desktop, or share This screen instead. Nothing on this PC was changed."
+                )
+                else -> listOf(
+                    "The sharing did not start: the new screen did not come. Nothing on this PC was changed.",
+                    "",
+                    "The event list says what went wrong. You can try again, or share This screen instead."
+                )
+            },
             no = "OK",
             yes = "Use This screen",
-            onNo = { state.driverRefused = null },
+            onNo = { state.newScreensFailed = null },
             onYes = {
-                state.driverRefused = null
+                state.newScreensFailed = null
                 state.update(state.options.copy(screenMode = SCREEN_MIRROR))
             }
         )

@@ -43,8 +43,8 @@ class ScreenServer(
     private val onScreenConfirm: ScreenConfirmer? = null,
     /** Only WFSS failed: the sharing must end. Null: it is stopped here. */
     private val onScreenEnd: (() -> Unit)? = null,
-    /** Windows: the driver could not be turned on (true: the permission was not given); the sharing ends. */
-    private val onDriverRefused: ((Boolean) -> Unit)? = null,
+    /** New screens asked for and not possible (NEW_SCREENS_*): the sharing ends, and the window says why. */
+    private val onNewScreensFailed: ((Int) -> Unit)? = null,
     /** One each: the screens of the desktop and the names of the devices on the virtual ones; empty when none. */
     private val onEachMap: (List<DisplayOutput>, Map<String, String>) -> Unit = { _, _ -> },
     /** One each: where the screen of a new device goes; null (no window): it stays on the chosen side. */
@@ -258,28 +258,25 @@ class ScreenServer(
                 // them nothing is shared, and a question says why.
                 val r = VddPower.on { onEvent("driver: $it") }
                 if (r != VddPower.Result.DONE) {
-                    onEvent(
-                        if (r == VddPower.Result.SAID_NO) "new screens: Windows did not get the permission to turn the driver on: the sharing ends"
-                        else "new screens: the driver could not be turned on: the sharing ends"
+                    return abortNew(
+                        when (r) {
+                            VddPower.Result.SAID_NO -> NEW_SCREENS_SAID_NO
+                            VddPower.Result.RESTART -> NEW_SCREENS_RESTART
+                            else -> NEW_SCREENS_FAILED
+                        },
+                        when (r) {
+                            VddPower.Result.SAID_NO -> "Windows did not get the permission to turn the driver on"
+                            VddPower.Result.RESTART -> "Windows must restart before the driver can be turned on"
+                            else -> "the driver could not be turned on"
+                        }
                     )
-                    onDriverRefused?.invoke(r == VddPower.Result.SAID_NO)
-                    aborted = true
-                    (onScreenEnd ?: { stop() }).invoke()
-                    return false
                 }
                 vddOn = true
                 if (isEachMode(opt.screenMode)) {
                     prepareEach()?.let { return it }
                 } else {
-                    val made = openVirtual()
-                    if (made == null) {
-                        // The new screen did not come: never this screen in its place.
-                        onEvent("new screens: the new screen could not be made: the sharing ends")
-                        onDriverRefused?.invoke(false)
-                        aborted = true
-                        (onScreenEnd ?: { stop() }).invoke()
-                        return false
-                    }
+                    // The new screen did not come: never this screen in its place.
+                    val made = openVirtual() ?: return abortNew(NEW_SCREENS_FAILED, "the new screen could not be made")
                     synchronized(lock) { wayland = made }
                 }
             }
@@ -289,7 +286,11 @@ class ScreenServer(
             if (isEachMode(opt.screenMode)) prepareEach()?.let { return it }
             // The screen only, for this sharing: control has a session of its
             // own, made for each grant after the yes (section 31.3).
-            val portal = (if (opt.screenMode != SCREEN_MIRROR) openVirtual() else null)
+            // New screens asked for on a desktop that can make them: those or
+            // nothing, never this screen in their place (a desktop that cannot
+            // shows This screen on the Share page, and shares it).
+            val wantsNew = opt.screenMode != SCREEN_MIRROR && DisplayLayouts.find() != null
+            val portal = (if (wantsNew) openVirtual() ?: return abortNew(NEW_SCREENS_DESKTOP, "the desktop did not make the new screen") else null)
                 ?: WaylandSession.open(false, onEvent) { isRunning }
                 ?: run {
                     onEvent("no picture: the screen was not shared. Stop and Start to ask again.")
@@ -406,17 +407,26 @@ class ScreenServer(
      * A new virtual screen (extend, only), or null to share a monitor as
      * usual. Nothing of the layout of this PC changes when it fails.
      */
+    /** New screens asked for and not possible: the sharing ends before anything is sent, and the window says why. */
+    private fun abortNew(kind: Int, why: String): Boolean {
+        onEvent("new screens: $why: the sharing ends")
+        onNewScreensFailed?.invoke(kind)
+        aborted = true
+        (onScreenEnd ?: { stop() }).invoke()
+        return false
+    }
+
     private fun openVirtual(): NewScreen? {
         val layout = DisplayLayouts.find() ?: run {
             onEvent("virtual screen: not available on this desktop yet (KDE Plasma, GNOME 47 or later, Windows with the Virtual Display Driver): mirroring instead")
             return null
         }
         val before = VirtualScreens.snapshot(layout) ?: run {
-            onEvent("virtual screen: the screens of this PC cannot be read (${layout.label}): mirroring instead")
+            onEvent("virtual screen: the screens of this PC cannot be read (${layout.label})")
             return null
         }
         val portal = NewScreens.open(onEvent) { isRunning } ?: run {
-            onEvent("virtual screen: the desktop made none: mirroring instead")
+            onEvent("virtual screen: the desktop made none")
             return null
         }
         val size = portal.pointerSpace()
@@ -783,3 +793,9 @@ object AnnexB {
     /** A sequence parameter set is in the unit. */
     fun hasSps(au: ByteArray): Boolean = nalTypes(au).any { it == 7 }
 }
+
+/** Why new screens could not start (ScreenServer.onNewScreensFailed). */
+const val NEW_SCREENS_SAID_NO = 1
+const val NEW_SCREENS_FAILED = 2
+const val NEW_SCREENS_RESTART = 3
+const val NEW_SCREENS_DESKTOP = 4

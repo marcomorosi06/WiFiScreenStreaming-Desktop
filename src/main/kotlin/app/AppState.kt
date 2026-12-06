@@ -128,8 +128,8 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
     var watchOpen by mutableStateOf(false)
         private set
 
-    /** Windows: new screens could not start (true: the permission of Windows was not given); a question says why. */
-    var driverRefused by mutableStateOf<Boolean?>(null)
+    /** New screens could not start (NEW_SCREENS_*), so nothing was shared; a question says why. */
+    var newScreensFailed by mutableStateOf<Int?>(null)
 
     /** Turning on remote control waits for the warning to be read: this is what happens on Continue. */
     var controlWarning by mutableStateOf<(() -> Unit)?>(null)
@@ -409,7 +409,7 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
                 close
             },
             onScreenEnd = { post { if (running) stop() } },
-            onDriverRefused = { saidNo -> post { driverRefused = saidNo } },
+            onNewScreensFailed = { kind -> post { newScreensFailed = kind } },
             onEachMap = { list, labels -> post { eachMap = if (list.isEmpty()) null else list to labels } },
             onScreenAsk = { a -> post { screenAsks = screenAsks.filter { it.screen != a.screen } + a } },
             codeOf = { id -> pairs.firstOrNull { it.id == id && !it.guest }?.code },
