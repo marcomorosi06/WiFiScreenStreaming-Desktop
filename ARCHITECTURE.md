@@ -99,6 +99,7 @@ line differs), and so is `native/wfss-host`.
 | `VddSetup.kt` | - | Windows only: gets the driver's app (Virtual Driver Control) with winget and opens it for Install or Uninstall, waits for the driver, only after the button and the yes of `ui/DriverSetup` |
 | `VddPower.kt` | - | Windows only: the device of the driver on only during a sharing (pnputil, with the permission of Windows), and the task of Windows that turns it off at every start of the PC (schtasks) |
 | `../ui/DriverSetup.kt` | - | Windows only: the card of the driver on the Share page and the question before installing it |
+| `../ui/AboutPage.kt` | `AppInfo` | Settings > About: the version, the licence, and every licence text of `licenses/` in the jar (as its `files.txt` lists them); nothing fetched |
 | `KeyVault.kt` | `DesktopArchive`, `NativeVault` | the directory of the archive and K_arch: the Secret Service on Linux, the Keychain on macOS, DPAPI on Windows |
 
 Native code in `src/main/native`:

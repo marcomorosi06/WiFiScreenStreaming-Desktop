@@ -2,7 +2,85 @@
 
 All notable changes to WiFi Screen Streaming (Desktop).
 
-## Unreleased - 2026-12-02
+## 1.0.0 - 2026-12-07
+
+The first public release. Version numbers are plain numbers from now on
+(MAJOR.MINOR.PATCH); the tag is v<version>.
+
+### Licences, built and checked like the rest
+
+- FFmpeg was described as LGPL-2.1: the JavaCPP Presets build it with
+  `--enable-version3`, so it is LGPL-3.0-or-later (GPL-3.0-or-later in the
+  `-Pgpl=true` build). NOTICE, README and THIRD_PARTY_NOTICES say so.
+- `src/main/resources/licenses/` now carries the licence text of every
+  component inside the packages: FFmpeg and each of the libraries built
+  into it (zlib, LAME, Speex, Opus, opencore-amr, vo-amrwbenc, OpenSSL,
+  OpenH264, libvpx with its patent grant, FreeType, HarfBuzz, libxml2, SRT,
+  libwebp, libaom and SVT-AV1 with the AOMedia patent licence, zimg;
+  mfx_dispatch, nv-codec-headers, alsa-lib, libva; x264 and x265 for the GPL
+  build), JavaCPP, JavaCV and the Presets, Kotlin (with its NOTICE),
+  kotlinx.coroutines, ZXing, Skia and the libraries built into it, the GCC
+  runtime exception and the mingw-w64 runtime. Its `README.txt` says which
+  text covers what, with versions; `wifi-screen-streaming/NOTICE.txt` gives
+  the licence of the packages as a whole and where their source is.
+- Every copied text is pinned by commit and SHA-256 in
+  `scripts/licence-copies.lock`, fetched from its project's repository at
+  the version shipped. The build checks the copies, `files.txt` and the
+  README (`verifyLicenceCopies`, on every build);
+  `scripts/check-licence-copies.py --online` reads every text upstream
+  again. The DNG SDK's texts (in Skia) and libdrm's licence (the header
+  of its xf86drm.c, an excerpt the lock pins by lines) are the copies
+  already pinned in WiFi Audio Streaming, checked again here.
+- `licence-inventory.lock` and `checkLicenceInventory`: every jar of the
+  packages, with its exact version, and every native file inside the
+  JavaCPP jars, each with the texts that cover it. A package with anything
+  the inventory does not cover is refused. Made once per platform with
+  `-PwriteLicenceInventory=true`.
+- Settings > About: the version, the licence, and every licence text,
+  readable in the program.
+
+### Releases
+
+- `.github/workflows/release.yml`: for every v* tag, checks the tag against
+  the version, the WFSS bundle, every licence text online, the Gradle
+  wrapper, the verification and inventory files; builds .deb and .rpm,
+  .msi and .dmg each on its own system, with the dependencies verified and
+  the inventory checked; packs the Corresponding Source; and only then
+  drafts the release with SHA256SUMS. Every action is pinned by commit.
+- `scripts/package-sources.sh`: the program at the tag, the JavaCPP Presets
+  at the commit of 1.5.14, and FFmpeg with every library its build
+  downloads, each checked against `scripts/ffmpeg-sources.lock`.
+  A source the project moved (zlib.net keeps only its latest release at
+  the top) is taken from the project's official archive (zlib.net/fossils,
+  then madler/zlib's GitHub release), still checked by SHA-256; the lock
+  records the address actually used.
+- Reproducible releases: every package is built twice, by two independent
+  machines from different folders, time zones, umasks and locales, and the
+  two must agree before there is a draft (the .deb and .rpm byte for byte;
+  every file the .msi and .dmg install). Jars without file times and in a
+  fixed order; native libraries with their folders written as `/src`
+  (`-ffile-prefix-map`, `--remap-path-prefix`) and no time stamps
+  (`--no-insert-timestamp`, `ZERO_AR_DATE`); packages dated by the tagged
+  commit (`SOURCE_DATE_EPOCH`). `scripts/tree-manifest.py` lists a folder by
+  SHA-256 for the comparison. The Windows libraries were checked here:
+  built in two folders, identical, with no time stamp and no path inside.
+- Gradle's dependency verification lives in
+  `scripts/gradle-verification-metadata.xml` (written by
+  `scripts/write-gradle-verification.sh` on each system) and is copied into
+  `gradle/` only for the release build, with `--dependency-verification=strict`:
+  an IDE no longer meets it, and nothing is trusted by name.
+- SECURITY.md: how to report a vulnerability, and what the program can and
+  cannot reach.
+- `version` is 1.0.0, as `appVersion` and `AppInfo.VERSION`.
+- The first inventory (Linux x86-64) showed `libdrm.so.2`, `libva.so.2`
+  and `libva-drm.so.2` inside the FFmpeg jar: their licences are in, and
+  the guesses for native files now come before those for jars (they had
+  given FFmpeg's licence to every file of its jar). jbr-api, JSpecify,
+  kotlinx.serialization, kotlinx-datetime and atomicfu are Apache-2.0.
+  `licence-inventory.lock` is committed, read line by line.
+- `build.gradle.kts`: `ZipFile` is imported (inside a task class of the
+  script, `java.` named the `java` extension of the project, not the package).
+
 
 ### Protocol: WFSS and WFSS-control on WFAS v3
 

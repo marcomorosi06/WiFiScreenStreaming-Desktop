@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Palette
@@ -77,7 +78,8 @@ private enum class Section(val label: String, val icon: ImageVector) {
     APPEARANCE("Appearance", Icons.Rounded.Palette),
     WINDOW("Window", Icons.Rounded.DesktopWindows),
     PRIVACY("Privacy", Icons.Rounded.Shield),
-    DETAILS("Details", Icons.Rounded.BugReport)
+    DETAILS("Details", Icons.Rounded.BugReport),
+    ABOUT("About", Icons.Rounded.Info)
 }
 
 @Composable
@@ -104,7 +106,7 @@ fun SettingsPage(state: AppState) {
             AnimatedContent(section, transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(90)) }, label = "section") { shown ->
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     PaneTitle(shown.label)
-                    if (locked && shown != Section.WINDOW && shown != Section.PRIVACY && shown != Section.APPEARANCE && shown != Section.DETAILS) {
+                    if (locked && shown != Section.WINDOW && shown != Section.PRIVACY && shown != Section.APPEARANCE && shown != Section.DETAILS && shown != Section.ABOUT) {
                         Warning("Sharing is on: stop it to change these settings.")
                     }
                     Spacer(Modifier.height(4.dp))
@@ -117,6 +119,7 @@ fun SettingsPage(state: AppState) {
                         Section.WINDOW -> WindowSettings(state)
                         Section.PRIVACY -> PrivacySettings(state)
                         Section.DETAILS -> DetailsSettings(state)
+                        Section.ABOUT -> AboutSettings()
                     }
                 }
             }

@@ -1,0 +1,85 @@
+# Licence texts copied into the program from the projects whose code it
+# carries, byte for byte (only line endings may differ: the SHA-256 is of the
+# text with its line endings made LF). The build checks every copy against the
+# SHA-256 here (task verifyLicenceCopies); scripts/check-licence-copies.py
+# --online also checks that the upstream file, at the pinned commit, is the one
+# pinned, and says when it has changed upstream since. The release workflow
+# runs both and refuses a tag otherwise.
+#
+# A line whose commit and SHA-256 are "-" is not pinned yet: its copy is made
+# with scripts/check-licence-copies.py --fetch NAME (it reads the file at the
+# commit given with --commit, writes the copy and prints the line to put
+# here). A release is refused while any line is not pinned.
+#
+# Upstream repositories reachable only through a mirror are read from the
+# mirror named here; the commit, being the hash of the content, is the same
+# as upstream's (libaom: aomedia.googlesource.com/aom, mirrored on GitHub;
+# libdrm: gitlab.freedesktop.org/mesa/drm, through its unofficial GitHub mirror).
+#
+# An upstream file written FILE#Lstart-Lend is an excerpt: those lines of the
+# file, which hold its licence (libdrm has no licence file: the licence is the
+# header of its sources).
+#
+# The licences of the program itself and of the WFSS bundle are not here:
+# verifyLicenceCopies checks that licenses/wifi-screen-streaming/LICENSE.txt is
+# LICENSE.md, and that WFSS-MIT.txt and WFSS-THIRD-PARTY.txt are the bundle's
+# LICENSE and THIRD_PARTY_NOTICES.md.
+#
+# name repository commit upstream-file sha256 copy
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/COPYING.GPLv2 8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643 src/main/resources/licenses/ffmpeg/COPYING.GPLv2
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/COPYING.GPLv3 8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903 src/main/resources/licenses/ffmpeg/COPYING.GPLv3
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/COPYING.LGPLv2.1 b634ab5640e258563c536e658cad87080553df6f34f62269a21d554844e58bfe src/main/resources/licenses/ffmpeg/COPYING.LGPLv2.1
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/COPYING.LGPLv3 da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768 src/main/resources/licenses/ffmpeg/COPYING.LGPLv3
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/LICENSE.md cb48bf09a11f5fb576cddb0431c8f5ed0a60157a9ec942adffc13907cbe083f2 src/main/resources/licenses/ffmpeg/LICENSE.md
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 LICENSE.txt 7af2c71123acc752ac8697f64b654b3624a93b481dab26937910a56d6c44f3bb src/main/resources/licenses/javacpp-presets/LICENSE.txt
+javacv https://github.com/bytedeco/javacv.git 43ec490259f72d47c4dd251fcbed9e9b474d2997 LICENSE.txt 7af2c71123acc752ac8697f64b654b3624a93b481dab26937910a56d6c44f3bb src/main/resources/licenses/javacv/LICENSE.txt
+javacpp https://github.com/bytedeco/javacpp.git d7ee5be30f28a6ea5f84a001d2222b17407a3db0 LICENSE.txt 7af2c71123acc752ac8697f64b654b3624a93b481dab26937910a56d6c44f3bb src/main/resources/licenses/javacpp/LICENSE.txt
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/LICENSE.zlib 869eb3d36a15cafdfe779a28bbac8814967cb0afead1f1ccc3e3bc7375ee2932 src/main/resources/licenses/ffmpeg-libraries/zlib.txt
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/COPYING.lame bfe4a52dc4645385f356a8e83cc54216a293e3b6f1cb4f79f5fc0277abf937fd src/main/resources/licenses/ffmpeg-libraries/lame-COPYING.txt
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/LICENSE.lame 7a40cbd8818c57e5285e83c772a459a996d1662c824a879836b97b473c07cae4 src/main/resources/licenses/ffmpeg-libraries/lame-LICENSE.txt
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/COPYING.speex 671bb5d8fd3c6b05a2e831d90f978ac27965c92bd8ea6d16b3df76e3440c0e9f src/main/resources/licenses/ffmpeg-libraries/speex.txt
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/COPYING.opus 8338ce8d922bb4416ce3dd1e5680173332435e3f0755007ac7801ccd674fe682 src/main/resources/licenses/ffmpeg-libraries/opus.txt
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/LICENSE.opencore-amr 8b3f1762349248d444ab9acbafe73941254e36e1064954da56bb9ddbd5873ddb src/main/resources/licenses/ffmpeg-libraries/opencore-amr.txt
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/COPYING.vo-amrwbenc 8b3f1762349248d444ab9acbafe73941254e36e1064954da56bb9ddbd5873ddb src/main/resources/licenses/ffmpeg-libraries/vo-amrwbenc.txt
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/LICENSE.openssl 7d5450cb2d142651b8afa315b5f238efc805dad827d91ba367d8516bc9d49e7a src/main/resources/licenses/ffmpeg-libraries/openssl.txt
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/LICENSE.openh264 dd5c1c9668512530fa5a96e4c29ac4033d70a7eeb0eed7a42fddb6dd794ebdbb src/main/resources/licenses/ffmpeg-libraries/openh264.txt
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/LICENSE.libvpx 8267348d5af1262c11d1a08de2f5afc77457755f1ac658627dd9acf71011d615 src/main/resources/licenses/ffmpeg-libraries/libvpx.txt
+libvpx https://github.com/webmproject/libvpx.git 1024874c5919305883187e2953de8fcb4c3d7fa6 PATENTS cc3273e0694ea5896145e0677699b53471b03ea43021ddc50e7923fbb9f5023c src/main/resources/licenses/ffmpeg-libraries/libvpx-PATENTS.txt
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/LICENSE.freetype c85e842b7ff04d95dab7d68e812773de0f8b67940e5449d35b42c66eb0f619fe src/main/resources/licenses/ffmpeg-libraries/freetype.txt
+harfbuzz https://github.com/harfbuzz/harfbuzz.git 4c2aa804671d7276e8a0eb95da07202ead05c843 COPYING ba8f810f2455c2f08e2d56bb49b72f37fcf68f1f4fade38977cfd7372050ad64 src/main/resources/licenses/ffmpeg-libraries/harfbuzz.txt
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/LICENSE.mfx f03bff2bd2f916104d12d50caeaab41875086943ea8b88983eafa5d84890593c src/main/resources/licenses/ffmpeg-libraries/mfx_dispatch.txt
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/COPYRIGHT.nvcodec 31c9c08e57b08e1928186662883930824ac22b532ed6e1712e06a41d98afc06b src/main/resources/licenses/ffmpeg-libraries/nv-codec-headers.txt
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/Copyright.libxml2 c5c63674f8a83c4d2e385d96d1c670a03cb871ba2927755467017317878574bd src/main/resources/licenses/ffmpeg-libraries/libxml2.txt
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/LICENSE.srt fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85 src/main/resources/licenses/ffmpeg-libraries/srt.txt
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/COPYING.libwebp 5aec868f669e384a22372a4e8a1a6cd7d44c64cd451f960ca69cc170d1e13acf src/main/resources/licenses/ffmpeg-libraries/libwebp.txt
+libaom https://github.com/m-ab-s/aom.git 03087864cf4bea6abb0d28f95cf7843511413d8f LICENSE 4764a286d8b2faeaf42f4418e7d7a28d58fc8fd4d00a3d0a7f44b0a4099de7f2 src/main/resources/licenses/ffmpeg-libraries/libaom.txt
+libaom https://github.com/m-ab-s/aom.git 03087864cf4bea6abb0d28f95cf7843511413d8f PATENTS 661fb8e504744e95587b556b94a58343448300606a41bea8c7a9b97125696e61 src/main/resources/licenses/ffmpeg-libraries/libaom-PATENTS.txt
+svt-av1 https://github.com/AOMediaCodec/SVT-AV1.git 9292ec8e32bce26f781f277ec8739b53426c4300 LICENSE.md 0acc2fcb27472bdc9aaf8b71f37055bbdac4f54671b7d922f241bd7fcd0dd3e6 src/main/resources/licenses/ffmpeg-libraries/svt-av1.txt
+svt-av1 https://github.com/AOMediaCodec/SVT-AV1.git 9292ec8e32bce26f781f277ec8739b53426c4300 PATENTS.md 20678ab10402659106dc4c147c97b2a6e94b5c0695415e15a8f195ebc3547922 src/main/resources/licenses/ffmpeg-libraries/svt-av1-PATENTS.txt
+zimg https://github.com/sekrit-twc/zimg.git f819b14e8f39d1282400b0d9543e8ef73c1b2bbd COPYING 7637386b5f81e8a719ca336233149005e5fa28b5e6054ea7b67de49355b0ad40 src/main/resources/licenses/ffmpeg-libraries/zimg.txt
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/COPYING.libva c86a782ee845b52472dae9b9d79fb915d333628ac0efe49cdce63644814931de src/main/resources/licenses/ffmpeg-libraries/libva.txt
+alsa-lib https://github.com/alsa-project/alsa-lib.git a7babcb8e6361719bf18fa96f11354d125447500 COPYING 32434afcc8666ba060e111d715bfdb6c2d5dd8a35fa4d3ab8ad67d8f850d2f2b src/main/resources/licenses/ffmpeg-libraries/alsa-lib.txt
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/COPYING.x264 32b1062f7da84967e7019d01ab805935caa7ab7321a7ced0e30ebe75e5df1670 src/main/resources/licenses/ffmpeg-libraries/x264.txt
+javacpp-presets https://github.com/bytedeco/javacpp-presets.git d57d8a28635211e174df378611cb1952f751c943 ffmpeg/COPYING.x265 d8afb1bcc7a2cfc603683b168d6987ef0a48e59e0da3693bf55c5d33b67e2b49 src/main/resources/licenses/ffmpeg-libraries/x265.txt
+kotlin https://github.com/JetBrains/kotlin.git 890ac1d94fdb80eb85f0eeb5be5e4352df987b2f license/LICENSE.txt cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 src/main/resources/licenses/kotlin/LICENSE.txt
+kotlin https://github.com/JetBrains/kotlin.git 890ac1d94fdb80eb85f0eeb5be5e4352df987b2f license/NOTICE.txt 0b09a83d3ef7795c7dec65e815866597c066c53898f2852a76599b8f5552941a src/main/resources/licenses/kotlin/NOTICE.txt
+kotlinx-coroutines https://github.com/Kotlin/kotlinx.coroutines.git 5f8900478a8e20c073145b1608fbc71fe3d7378b LICENSE.txt b1febe6399dffb10d19d35e7663ab16300c93cb0476a94115df1cc0097a8ffd8 src/main/resources/licenses/kotlinx-coroutines/LICENSE.txt
+zxing https://github.com/zxing/zxing.git f0f1a94439db0300ff0c4618f4e0a41aa630aeac LICENSE 3f62881f0566227a24b12e5a754cc79f39aaa94883038e95c94812e1f50af42f src/main/resources/licenses/zxing/LICENSE.txt
+skia https://github.com/google/skia.git ffaa4f8af63ee8e81a721107426edb7a7a7ed915 LICENSE 5f787c1dee3c56547f09ccc2906ab5f5293c4d8dd6c8654e573216c38e908dbd src/main/resources/licenses/skia/LICENSE.txt
+libpng https://github.com/pnggroup/libpng.git 2b978915d82377df13fcbb1fb56660195ded868a LICENSE 16d9daaafbf63a31a5bdc91d4600972548fef5aaa1244202393288dbd079c49a src/main/resources/licenses/skia-libraries/libpng.txt
+libjpeg-turbo https://github.com/libjpeg-turbo/libjpeg-turbo.git 4e151a4ad91001b3aa8c2ece2205c15f487ce320 LICENSE.md 2189dc45a8fe96204069f8124caa53a148dfdc193f50f584c6ca7849a6072872 src/main/resources/licenses/skia-libraries/libjpeg-turbo.txt
+libjpeg-turbo https://github.com/libjpeg-turbo/libjpeg-turbo.git 4e151a4ad91001b3aa8c2ece2205c15f487ce320 README.ijg 75815e3bf6484201a3c3d17a1bbf10f2e8e3237f84df10a2357ea896db2a81d6 src/main/resources/licenses/skia-libraries/libjpeg-turbo-README.ijg.txt
+icu https://github.com/unicode-org/icu.git 457157a92aa053e632cc7fcfd0e12f8a943b2d11 LICENSE 451167c55c0fa447cc2d5632714f5e3c567fe4f1e1badefab2c1333852198aca src/main/resources/licenses/skia-libraries/icu.txt
+expat https://github.com/libexpat/libexpat.git f9a3eeb3e09fbea04b1c451ffc422ab2f1e45744 expat/COPYING 31b15de82aa19a845156169a17a5488bf597e561b2c318d159ed583139b25e87 src/main/resources/licenses/skia-libraries/expat.txt
+wuffs https://github.com/google/wuffs.git ec71f9c6d829ca763fbbc1f7adecc30a89a8ed0a LICENSE 0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594 src/main/resources/licenses/skia-libraries/wuffs.txt
+piex https://github.com/google/piex.git 13b5874be47f52df3f9ccb214094095319d19cda LICENSE 58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd src/main/resources/licenses/skia-libraries/piex.txt
+gcc https://github.com/gcc-mirror/gcc.git 5115c7e447fc07457443df874bf57840e8316d5f COPYING.RUNTIME 9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74 src/main/resources/licenses/gcc/COPYING.RUNTIME.txt
+gcc https://github.com/gcc-mirror/gcc.git 5115c7e447fc07457443df874bf57840e8316d5f COPYING3 8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903 src/main/resources/licenses/gcc/COPYING3.txt
+mingw-w64 https://github.com/mingw-w64/mingw-w64.git de62c283f3383bd825c98518cb0a42ba071d4ac2 COPYING 63263614cdd29f2f93cba85e992f041b31f9fc7b4033692f31269489a8a1b177 src/main/resources/licenses/mingw-w64/COPYING.txt
+winpthreads https://github.com/mingw-w64/mingw-w64.git de62c283f3383bd825c98518cb0a42ba071d4ac2 mingw-w64-libraries/winpthreads/COPYING 63263614cdd29f2f93cba85e992f041b31f9fc7b4033692f31269489a8a1b177 src/main/resources/licenses/mingw-w64/winpthreads-COPYING.txt
+apache-2.0 https://github.com/JetBrains/kotlin.git 890ac1d94fdb80eb85f0eeb5be5e4352df987b2f license/LICENSE.txt cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30 src/main/resources/licenses/Apache-2.0.txt
+dng-sdk https://android.googlesource.com/platform/external/dng_sdk c8d0c9b1d16bfda56f15165d39e0ffa360a11123 LICENSE 012e875468ac2f9a2070ee25a950588afa2735b4b2d961f491e3d72c8f572306 src/main/resources/licenses/skia-libraries/dng-sdk/LICENSE.txt
+dng-sdk-notice https://android.googlesource.com/platform/external/dng_sdk c8d0c9b1d16bfda56f15165d39e0ffa360a11123 NOTICE b60660d2a5a3ee1a49366400e7e9b01c1872356d6f08942f095d356a44deb5f6 src/main/resources/licenses/skia-libraries/dng-sdk/NOTICE.txt
+dng-sdk-source-code https://android.googlesource.com/platform/external/dng_sdk c8d0c9b1d16bfda56f15165d39e0ffa360a11123 LICENSE.source_code 0c993758dd78dbb15ce6aae8aee79639b428d8ebeca6d416019939dc90fdc08f src/main/resources/licenses/skia-libraries/dng-sdk/LICENSE.source_code.txt
+dng-sdk-technology https://android.googlesource.com/platform/external/dng_sdk c8d0c9b1d16bfda56f15165d39e0ffa360a11123 LICENSE.technology 4731d85e841e1d8b5dbf7e0ba07e0b524c012f9371db3508551f996cb40c8fe6 src/main/resources/licenses/skia-libraries/dng-sdk/LICENSE.technology.txt
+libdrm https://github.com/freedesktop-unofficial-mirror/mesa__drm.git 0d78b37b1cac304ce5e84d1207f0a43abd29c000 xf86drm.c#L9-L32 2c6cd40ad6584f081f95c01b67c13ee968cee011729eb5c4a3425e6df2c59d2b src/main/resources/licenses/ffmpeg-libraries/libdrm.txt

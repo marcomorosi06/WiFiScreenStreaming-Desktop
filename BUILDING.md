@@ -265,6 +265,76 @@ cd WiFiScreenStreaming-Desktop
 
 ---
 
+## Licences: what the build checks
+
+- **`verifyLicenceCopies`**, on every build: each licence text in
+  `src/main/resources/licenses/` is the upstream file pinned in
+  `scripts/licence-copies.lock`, and is listed in its `README.txt` and
+  `files.txt`. To check them upstream too:
+  `python3 -I scripts/check-licence-copies.py --online`.
+- **`checkLicenceInventory`**, before every package: each jar and each
+  native file of the JavaCPP jars is in `licence-inventory.lock`, with
+  texts that exist. When a dependency changes, the build says what is
+  missing: run `./gradlew checkLicenceInventory -PwriteLicenceInventory=true`
+  on each platform you package on, read the new lines, replace every
+  `UNKNOWN` with the files of its licence (adding the text, its line in the
+  lock and in `files.txt` and `README.txt`), and commit.
+
+## Releasing
+
+Releases are built by `.github/workflows/release.yml` from a tag, never on a
+personal computer, and they are **reproducible**: every package is built
+twice, by two independent machines, from different folders, time zones,
+umasks and locales, and the two builds must agree before there is a draft
+release. On Linux the `.deb` and the `.rpm` must be byte-identical; on
+Windows and macOS every file the `.msi` and the `.dmg` install must be (their
+containers hold a fresh product code or volume id and dates, by design of
+Windows Installer and of disk images). Otherwise there is a diffoscope
+report and no draft.
+
+What makes them reproducible: Gradle's downloads pinned; jars without file
+times and in a fixed order; the native libraries built with the folders of
+the sources written as `/src` (`-ffile-prefix-map`, `--remap-path-prefix`),
+without time stamps (`--no-insert-timestamp` on Windows, `ZERO_AR_DATE` on
+macOS); the packages dated with the date of the tagged commit
+(`SOURCE_DATE_EPOCH`, and rpmbuild's matching macros).
+
+### Once, before the first release
+
+1. **Gradle's dependency verification**, on Linux, Windows (Git Bash) and
+   macOS, each adding the files of its own platform:
+   `scripts/write-gradle-verification.sh`. It writes
+   `scripts/gradle-verification-metadata.xml`; read the diff and commit it.
+   It lives in `scripts/`, not in `gradle/`, on purpose: an IDE asks for
+   files no release needs (sources, javadoc) that a file in `gradle/` would
+   refuse. The release workflow copies it into `gradle/` and builds with
+   `--dependency-verification=strict`: every file of the packages is
+   checked, and nothing is trusted by name.
+2. **The licence inventory**, `licence-inventory.lock` (above), on each
+   platform.
+3. **The sources of FFmpeg**, on Linux:
+   `scripts/package-sources.sh --write-lock /tmp/source.tar.xz` writes
+   `scripts/ffmpeg-sources.lock`, the SHA-256 of every source of the FFmpeg
+   the packages carry.
+4. **The JetBrains Runtime of the Linux packages**: set `JBR_URL` and
+   `JBR_SHA256` at the top of the workflow (the linux-x64 `.tar.gz` of a
+   JetBrains Runtime 21 release, and its SHA-256).
+
+### Each release
+
+1. Set the version in `build.gradle.kts` (`version` and `appVersion`) and in
+   `src/main/kotlin/ui/AboutPage.kt` (`AppInfo.VERSION`), plain numbers
+   (MAJOR.MINOR.PATCH), and give `CHANGELOG.md` its `## <version> - <date>`
+   section.
+2. `git tag v<version> && git push origin v<version>`. The workflow checks
+   everything above, builds every package twice on Linux, Windows and macOS,
+   compares the two builds of each, packs the source
+   (`<name>-<version>-source.tar.xz`) and drafts the release with
+   `SHA256SUMS` and the packages of the first build.
+3. Read the draft, then publish it (as a release, not a pre-release). Keep
+   the source archive in it: it is the source the LGPL asks to offer with
+   the packages.
+
 ## Common errors
 
 **"wfss/ is not the published bundle: wfss/... changed"**

@@ -1,3 +1,4 @@
+import java.util.zip.ZipFile
 import java.security.MessageDigest
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 
@@ -8,7 +9,7 @@ plugins {
 }
 
 group = "com.cuscus.wifiscreenstreaming"
-version = "0.1.0"
+version = "1.0.0"
 
 val appVersion = "1.0.0"
 
@@ -424,6 +425,30 @@ val buildWfssHost by tasks.registering(Exec::class) {
     environment("CARGO_TARGET_DIR", hostTarget.absolutePath)
     doFirst { cargoMissing?.let { throw GradleException(it) } }
     environment("PATH", cargoPath)
+    // Reproducible: the folders of the sources and of cargo are written as /src
+    // and /cargo in the library (Rust: --remap-path-prefix; the C of WFAS v3:
+    // -ffile-prefix-map, through a small cc wrapper, as its build.rs calls $TARGET_CC
+    // with fixed options); Windows' linker writes no time stamp; macOS' ar no dates.
+    val repo = rootDir.canonicalPath
+    val cargoHome = (System.getenv("CARGO_HOME")?.takeIf { it.isNotBlank() }?.let { File(it) }
+        ?: File(System.getProperty("user.home"), ".cargo")).canonicalPath
+    val ccWrapper = File(hostTarget, if (isWindows) "wfss-cc/cc.cmd" else "wfss-cc/cc")
+    environment(
+        "RUSTFLAGS",
+        "--remap-path-prefix=$repo=/src --remap-path-prefix=$cargoHome=/cargo" +
+            if (isWindows) " -C link-arg=-Wl,--no-insert-timestamp" else ""
+    )
+    environment("TARGET_CC", ccWrapper.absolutePath)
+    environment("ZERO_AR_DATE", "1")
+    doFirst {
+        ccWrapper.parentFile.mkdirs()
+        if (isWindows) {
+            ccWrapper.writeText("@echo off\r\ncc \"-ffile-prefix-map=$repo=/src\" %*\r\n")
+        } else {
+            ccWrapper.writeText("#!/bin/sh\nexec cc '-ffile-prefix-map=" + repo.replace("'", "'\\''") + "=/src' \"\$@\"\n")
+            ccWrapper.setExecutable(true, true)
+        }
+    }
     // Windows: the GNU toolchain, whose cc and ar build WFAS v3 as its build.rs expects.
     commandLine(cargoHost, "build", "--release", "--locked")
 }
@@ -455,4 +480,225 @@ val checkWfssHost by tasks.registering(Exec::class) {
 
 tasks.named("check") {
     dependsOn(checkWfssBundle, checkWfssHost)
+}
+
+// ---------------------------------------------------------------------------
+// Licences. Every licence text copied from another project is pinned in
+// scripts/licence-copies.lock (commit and SHA-256 of the text, line endings
+// made LF); verifyLicenceCopies checks the copies on every build, and that
+// every file of src/main/resources/licenses is listed in its README.txt and
+// files.txt. scripts/check-licence-copies.py does the same and, with
+// --online, reads each text upstream again (the release workflow runs it).
+
+abstract class VerifyLicenceCopies : DefaultTask() {
+    @get:InputFile
+    abstract val lock: RegularFileProperty
+
+    @get:InputDirectory
+    abstract val folder: DirectoryProperty
+
+    @get:Internal
+    abstract val root: DirectoryProperty
+
+    @TaskAction
+    fun verify() {
+        val base = folder.get().asFile
+        val top = root.get().asFile
+        fun lfSha(b: ByteArray): String {
+            val t = String(b, Charsets.ISO_8859_1).replace("\r\n", "\n").replace("\r", "\n")
+            return MessageDigest.getInstance("SHA-256").digest(t.toByteArray(Charsets.ISO_8859_1))
+                .joinToString("") { x: Byte -> "%02x".format(x) }
+        }
+        val problems = mutableListOf<String>()
+        val locked = mutableSetOf<String>()
+        val pending = mutableListOf<String>()
+        lock.get().asFile.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.forEach { line ->
+            val f = line.split(Regex("\\s+"))
+            if (f.size != 6) {
+                problems += "licence-copies.lock: a line needs 6 fields: $line"
+                return@forEach
+            }
+            val rel = f[5].substringAfter("resources/licenses/")
+            locked += rel
+            if (f[2] == "-" || f[4] == "-") {
+                pending += f[0]
+                return@forEach
+            }
+            val copy = File(base, rel)
+            if (!copy.isFile) problems += "${f[0]}: licenses/$rel is missing"
+            else if (lfSha(copy.readBytes()) != f[4]) problems += "${f[0]}: licenses/$rel is not the upstream ${f[3]} the lock pins"
+        }
+        val own = mapOf(
+            "wifi-screen-streaming/LICENSE.txt" to "LICENSE.md",
+            "WFSS-MIT.txt" to "wfss/LICENSE",
+            "WFSS-THIRD-PARTY.txt" to "wfss/THIRD_PARTY_NOTICES.md"
+        )
+        for ((rel, original) in own) {
+            val a = File(base, rel)
+            val b = File(top, original)
+            if (!a.isFile || !b.isFile || lfSha(a.readBytes()) != lfSha(b.readBytes())) problems += "licenses/$rel is not $original"
+        }
+        val written = setOf("README.txt", "files.txt", "wifi-screen-streaming/NOTICE.txt")
+        val onDisk = base.walkTopDown().filter { it.isFile }.map { it.relativeTo(base).invariantSeparatorsPath }.toSet()
+        val listed = File(base, "files.txt").readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.toSet()
+        val readme = File(base, "README.txt").readText()
+        (onDisk - listed).forEach { problems += "licenses/$it is not in licenses/files.txt" }
+        (listed - onDisk).forEach { problems += "licenses/files.txt lists $it, which is not there" }
+        onDisk.filter { it !in setOf("README.txt", "files.txt") && it !in readme }.forEach { problems += "licenses/$it is not named in licenses/README.txt" }
+        onDisk.filter { it !in locked && it !in own && it !in written }.forEach { problems += "licenses/$it is neither pinned nor one of the program's own files" }
+        if (pending.isNotEmpty()) {
+            logger.warn("Licence texts not pinned yet (a release is refused until they are): $pending. " +
+                "Run scripts/check-licence-copies.py --fetch NAME --commit COMMIT.")
+        }
+        if (problems.isNotEmpty()) throw GradleException("Licence texts:\n  " + problems.joinToString("\n  "))
+    }
+}
+
+val verifyLicenceCopies by tasks.registering(VerifyLicenceCopies::class) {
+    group = "verification"
+    description = "Check the licence texts against scripts/licence-copies.lock, README.txt and files.txt"
+    lock.set(file("scripts/licence-copies.lock"))
+    folder.set(file("src/main/resources/licenses"))
+    root.set(layout.projectDirectory)
+}
+
+tasks.named("processResources") { dependsOn(verifyLicenceCopies) }
+
+// ---------------------------------------------------------------------------
+// The licence inventory: every jar the packages carry (runtimeClasspath, with
+// its exact version) and every native file inside the jars of JavaCPP, each
+// with the licence texts that cover it, in licence-inventory.lock. A package
+// is refused when it would carry something the inventory does not name, or
+// names with a text that is not in src/main/resources/licenses.
+//
+// -PwriteLicenceInventory=true adds what this platform resolves to the file
+// (entries of other platforms are kept; licences are guessed from the group
+// and file names below, and UNKNOWN where no rule fits): read it, fix every
+// UNKNOWN by hand (and add the text it needs), and commit it. Run it on each
+// platform you package on.
+
+val inventoryGuesses: List<Pair<Regex, String>> = listOf(
+    // Native files inside the JavaCPP jars, by name: these come first, as their
+    // ids start with the id of the jar that holds them.
+    Regex("!/.*/(lib)?jnijavacpp[^/]*$") to "javacpp/LICENSE.txt",
+    Regex("!/.*/(lib)?jni[^/]*$") to "javacpp-presets/LICENSE.txt",
+    Regex("!/.*/(lib)?(avcodec|avdevice|avfilter|avformat|avutil|postproc|swresample|swscale)[^/]*$") to
+        "ffmpeg/LICENSE.md,ffmpeg/COPYING.LGPLv3,ffmpeg/COPYING.GPLv3",
+    Regex("!/.*/(lib)?(ssl|crypto)[-.][^/]*$") to "ffmpeg-libraries/openssl.txt",
+    Regex("!/.*/libasound[^/]*$") to "ffmpeg-libraries/alsa-lib.txt",
+    Regex("!/.*/libva[^/]*$") to "ffmpeg-libraries/libva.txt",
+    Regex("!/.*/libdrm[^/]*$") to "ffmpeg-libraries/libdrm.txt",
+    Regex("!/.*/(libstdc\\+\\+|libgcc_s)[^/]*$") to "gcc/COPYING.RUNTIME.txt,gcc/COPYING3.txt",
+    // Any other native file: a person reads it.
+    Regex("!/") to "UNKNOWN",
+    Regex("^org\\.jetbrains\\.kotlinx:kotlinx-coroutines") to "kotlinx-coroutines/LICENSE.txt",
+    Regex("^org\\.jetbrains\\.kotlin:") to "kotlin/LICENSE.txt,kotlin/NOTICE.txt",
+    Regex("^org\\.jetbrains\\.skiko:") to "Apache-2.0.txt,skia/LICENSE.txt",
+    Regex("^(org\\.jetbrains\\.compose|org\\.jetbrains\\.androidx|androidx|org\\.jetbrains\\.kotlinx|org\\.jetbrains\\.runtime|org\\.jspecify)[.:]") to "Apache-2.0.txt",
+    Regex("^org\\.jetbrains:annotations:") to "Apache-2.0.txt",
+    Regex("^com\\.google\\.zxing:") to "zxing/LICENSE.txt",
+    Regex("^org\\.bytedeco:javacpp:") to "javacpp/LICENSE.txt",
+    Regex("^org\\.bytedeco:javacv:") to "javacv/LICENSE.txt",
+    Regex("^org\\.bytedeco:ffmpeg:") to "javacpp-presets/LICENSE.txt,ffmpeg/LICENSE.md,ffmpeg/COPYING.LGPLv3,ffmpeg/COPYING.GPLv3",
+    Regex("^org\\.bytedeco:") to "javacpp-presets/LICENSE.txt",
+)
+
+abstract class LicenceInventory : DefaultTask() {
+    @get:Internal
+    abstract val inventory: RegularFileProperty
+
+    @get:Internal
+    abstract val licences: DirectoryProperty
+
+    @get:Input
+    abstract val write: Property<Boolean>
+
+    @get:Internal
+    abstract val artifacts: ListProperty<Pair<String, File>>
+
+    @get:Internal
+    abstract val guesses: ListProperty<Pair<Regex, String>>
+
+    @TaskAction
+    fun run() {
+        val nativeName = Regex(".*\\.(so(\\.[0-9.]+)?|dll|dylib)$")
+        val current = linkedMapOf<String, String>()
+        for ((id, file) in artifacts.get()) {
+            current[id] = ""
+            if (id.startsWith("org.bytedeco:") && id.count { it == ':' } >= 3) {
+                ZipFile(file).use { zip ->
+                    zip.entries().asSequence().filter { !it.isDirectory && nativeName.matches(it.name) }
+                        .forEach { current["$id!/${it.name}"] = "" }
+                }
+            }
+        }
+        val lockFile = inventory.get().asFile
+        val known = linkedMapOf<String, String>()
+        if (lockFile.isFile) {
+            lockFile.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.forEach {
+                val parts = it.split(Regex("\\s+"), limit = 2)
+                known[parts[0]] = parts.getOrElse(1) { "UNKNOWN" }
+            }
+        }
+        if (write.get()) {
+            for (id in current.keys) {
+                if (id !in known) known[id] = guesses.get().firstOrNull { it.first.containsMatchIn(id) }?.second ?: "UNKNOWN"
+            }
+            lockFile.writeText(
+                "# The licence inventory of the packages (build.gradle.kts, checkLicenceInventory):\n" +
+                    "# each jar and each native file inside a JavaCPP jar, with the texts in\n" +
+                    "# src/main/resources/licenses that cover it. Made with -PwriteLicenceInventory=true\n" +
+                    "# on each platform, read and corrected by hand: no line may say UNKNOWN.\n" +
+                    known.entries.sortedBy { it.key }.joinToString("") { "${it.key} ${it.value}\n" }
+            )
+            logger.lifecycle("Wrote ${lockFile.name}: read it, fix every UNKNOWN, then commit it.")
+            return
+        }
+        if (!lockFile.isFile) {
+            throw GradleException("licence-inventory.lock is missing: make it with -PwriteLicenceInventory=true, read it and commit it")
+        }
+        val problems = mutableListOf<String>()
+        val base = licences.get().asFile
+        for (id in current.keys) {
+            val lic = known[id]
+            when {
+                lic == null -> problems += "$id is not in licence-inventory.lock"
+                lic == "UNKNOWN" -> problems += "$id has no licence in licence-inventory.lock"
+                else -> lic.split(',').map { it.trim() }.filter { !File(base, it).isFile }
+                    .forEach { problems += "$id: licenses/$it is missing" }
+            }
+        }
+        if (problems.isNotEmpty()) throw GradleException("Licence inventory:\n  " + problems.joinToString("\n  "))
+        logger.lifecycle("Licence inventory: ${current.size} entries, each covered.")
+    }
+}
+
+val checkLicenceInventory by tasks.registering(LicenceInventory::class) {
+    group = "verification"
+    description = "Check every shipped jar and native file against licence-inventory.lock (-PwriteLicenceInventory=true to add)"
+    inventory.set(file("licence-inventory.lock"))
+    licences.set(file("src/main/resources/licenses"))
+    write.set((findProperty("writeLicenceInventory") as String?)?.toBoolean() == true)
+    guesses.set(inventoryGuesses)
+    outputs.upToDateWhen { false }
+    artifacts.set(provider {
+        configurations.getByName("runtimeClasspath").resolvedConfiguration.resolvedArtifacts.map { a ->
+            val v = a.moduleVersion.id
+            val id = "${v.group}:${v.name}:${v.version}" + (a.classifier?.let { ":$it" } ?: "")
+            id to a.file
+        }
+    })
+}
+
+tasks.matching {
+    it.name.startsWith("package") || it.name.startsWith("createDistributable") || it.name.startsWith("createReleaseDistributable")
+}.configureEach { dependsOn(checkLicenceInventory, verifyLicenceCopies) }
+
+// ---------------------------------------------------------------------------
+// Reproducible builds: archives without file times and in a fixed order, so the
+// same tag gives the same jars anywhere (the release workflow builds every
+// package twice and compares them).
+tasks.withType<AbstractArchiveTask>().configureEach {
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
 }

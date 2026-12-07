@@ -17,3 +17,6 @@ crypto.txt
 /src/main/resources/native/*
 native/wfss-host/target/
 *.patch
+
+# Copied from scripts/gradle-verification-metadata.xml only for the release build.
+/gradle/verification-metadata.xml

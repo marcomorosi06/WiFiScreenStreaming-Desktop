@@ -1,10 +1,19 @@
 # Third-party notices - WiFi Screen Streaming (Desktop)
 
 WiFi Screen Streaming is licensed under the European Union Public Licence
-1.2 (`LICENSE.md`). The program ships with the components below. Their
-licence texts are in `src/main/resources/licenses/`, which the build puts
-inside the program's jar (`licenses/` at its root), so every package carries
-them.
+1.2 (`LICENSE.md`); its packages are a combined work with FFmpeg, under the
+LGPL-3.0 or later (`src/main/resources/licenses/wifi-screen-streaming/NOTICE.txt`).
+
+This page summarises. The complete, authoritative list, every component
+with its version and the files of its licence texts, is
+**`src/main/resources/licenses/README.txt`**; the texts are next to it, and
+the build puts the folder inside the program's jar (`licenses/` at its
+root), so every package carries them, readable in Settings > About. Every
+text copied from another project is pinned by commit and SHA-256 in
+`scripts/licence-copies.lock`; every jar and native file of the packages is
+in `licence-inventory.lock`. The build checks both (`verifyLicenceCopies`,
+`checkLicenceInventory`); `scripts/check-licence-copies.py --online` reads
+every text upstream again, for each release.
 
 ## Shipped with the program
 
@@ -18,22 +27,23 @@ them.
 | Compose Multiplatform (runtime, UI, foundation, Material 3) | plugin 1.12.2, material3 1.12.0-alpha03 | JetBrains, Google / AOSP | Apache-2.0 | the window |
 | Material icons for Compose (material-icons-extended) | 1.7.3 | JetBrains, Google / AOSP | Apache-2.0 | the icons of the window |
 | ZXing core (`com.google.zxing:core`) | 3.5.3 | the ZXing authors | Apache-2.0 (`Apache-2.0.txt`) | drawing the QR code of a pairing window, for a phone to scan; pure Java, no network |
-| Skiko, with Skia inside | through Compose | JetBrains; Google | Apache-2.0; Skia: BSD-3-Clause (`Skia-BSD-3-Clause.txt`) | drawing the window |
+| Skiko, with Skia inside | through Compose | JetBrains; Google | Apache-2.0; Skia: BSD-3-Clause (`skia/LICENSE.txt`), with the libraries built into it (`skia-libraries/`) | drawing the window |
 | AndroidX libraries used by Compose (collection, lifecycle, annotation, ...) | through Compose | Google / AOSP | Apache-2.0 | - |
 | Kotlin standard library, kotlinx.coroutines (core, swing) | 2.4.20, 1.10.2 | JetBrains | Apache-2.0 | the language runtime; the Swing module runs the window's coroutines on the event thread |
 | JavaCV, JavaCPP | 1.5.14 | Samuel Audet (Bytedeco) | Apache-2.0 (dual licensed with GPLv2 + Classpath Exception; used here under Apache-2.0) | the bridge to FFmpeg |
-| FFmpeg, as built by the JavaCPP Presets (`org.bytedeco:ffmpeg`) | 8.1.2-1.5.14 | the FFmpeg developers; Bytedeco | LGPL-2.1-or-later (`LGPL-2.1.txt`); with `-Pgpl=true`: GPL-2.0-or-later (`GPL-2.0.txt`), and the whole program is then under the GPL | capture on Windows and macOS, video encoders and decoders, scaling, Opus |
+| FFmpeg, as built by the JavaCPP Presets (`org.bytedeco:ffmpeg`) | 8.1.2-1.5.14 | the FFmpeg developers; Bytedeco | LGPL-3.0-or-later: the Presets configure it with `--enable-version3` (`ffmpeg/`); with `-Pgpl=true` (x264, x265): GPL-3.0-or-later, and the whole program is then distributed under the GPL-3.0 (EUPL Article 5) | capture on Windows and macOS, video encoders and decoders, scaling, Opus |
+| Libraries built into that FFmpeg: zlib, LAME, Speex, Opus, opencore-amr, vo-amrwbenc, OpenSSL, OpenH264, libvpx, FreeType, HarfBuzz, libxml2, SRT, libwebp, libaom, SVT-AV1, zimg; on Windows mfx_dispatch and the GCC and mingw-w64 runtimes; on Linux alsa-lib and libva | as in `ffmpeg/cppbuild.sh` of the Presets 1.5.14 (each listed in `licenses/README.txt`) | their authors | zlib, LGPL-2.0-or-later, BSD-2/BSD-3/BSD-3-Clear, Apache-2.0, FTL, MIT, MPL-2.0, WTFPL, AOMedia Patent License 1.0, GCC Runtime Library Exception (`ffmpeg-libraries/`, `gcc/`, `mingw-w64/`) | inside FFmpeg |
+| GCC runtime, mingw-w64 runtime (Windows: in `libwfss_host` and the program's own native libraries, built with MinGW-w64) | the toolchain used to build | the GCC and mingw-w64 developers | GPL-3.0 with the GCC Runtime Library Exception 3.1; ZPL-2.1, MIT, public domain (`gcc/`, `mingw-w64/`) | the runtime of the native libraries on Windows |
 | JetBrains Runtime / OpenJDK (bundled in the packages) | 21 | JetBrains, Oracle and the OpenJDK contributors | GPL-2.0 with the Classpath Exception | the Java runtime; its own licence and notices are in the `legal/` folder of the bundled runtime |
 
 FFmpeg is used as shared libraries loaded at run time (inside the
 `org.bytedeco:ffmpeg-<platform>` jar), never linked into this program's own
 code, as the LGPL allows; it can be replaced with another build of the same
-version. Bytedeco's FFmpeg build also contains further libraries (codecs,
-compression, TLS). Their names and licences are listed by the JavaCPP
-Presets for FFmpeg project (github.com/bytedeco/javacpp-presets, folder
-`ffmpeg`): check that list for the version above before distributing a
-build. This program uses FFmpeg only for local capture and for codecs:
-none of its network protocols is ever opened.
+version. Its complete Corresponding Source (FFmpeg, every library built into
+it, and the Presets scripts that build them) is attached to every release
+as `<name>-<version>-source.tar.xz` (`scripts/package-sources.sh`), next to
+the packages. This program uses FFmpeg only for local capture and for
+codecs: none of its network protocols is ever opened.
 
 ## Used from the system, not shipped
 
@@ -43,7 +53,8 @@ system and keep their own licences:
 | Component | Licence | Used for |
 | --------- | ------- | -------- |
 | PipeWire (`libpipewire-0.3`) | MIT | the screen on Wayland |
-| GLib / GIO | LGPL-2.1-or-later | D-Bus calls to the desktop portal and notifications |
+| GLib / GIO, `gdbus` | LGPL-2.1-or-later | D-Bus calls to the desktop portal and notifications; on GNOME, reading the layout of the screens |
+| `gdctl` (mutter, GNOME 47 or later) | GPL-2.0-or-later | run as a separate program for virtual screens on GNOME: sets the layout of the screens |
 | libsecret (required on Linux) | LGPL-2.1-or-later | the key of the archive of WFSS in the Secret Service (section 6.2 of the specification) |
 | PulseAudio client libraries (`libpulse`, `libpulse-simple`), or PipeWire's | LGPL-2.1-or-later | the sound of this PC on Linux |
 | `kscreen-doctor` (libkscreen, KDE Plasma) | GPL-2.0-or-later | run as a separate program for virtual screens: reads and sets the layout of the screens |
@@ -81,20 +92,20 @@ on the same page (which opens Virtual Driver Control for Uninstall).
 
 ## Licence texts
 
-- Apache License 2.0: `src/main/resources/licenses/Apache-2.0.txt`
-- MIT (the WFSS protocol library): `src/main/resources/licenses/WFSS-MIT.txt`, a copy of `wfss/LICENSE`
-- The third-party notices of the WFSS protocol library, with the full texts
-  of WFAS v3, HACL*, KaRaMeL, libcrux, fiat-crypto (MIT, Apache-2.0,
-  BSD-1-Clause), zeroize (MIT) and the Unicode License v3:
-  `src/main/resources/licenses/WFSS-THIRD-PARTY.txt`, a copy of
-  `wfss/THIRD_PARTY_NOTICES.md`
-- BSD-3-Clause (Skia): `src/main/resources/licenses/Skia-BSD-3-Clause.txt`
-- LGPL 2.1 (FFmpeg): `src/main/resources/licenses/LGPL-2.1.txt`
-- GPL 2.0 (FFmpeg with `-Pgpl=true`): `src/main/resources/licenses/GPL-2.0.txt`
-- EUPL 1.2 (this program): `LICENSE.md`
+All in `src/main/resources/licenses/`, indexed by its `README.txt` and
+listed by its `files.txt`: the program's own (`wifi-screen-streaming/`),
+FFmpeg's (`ffmpeg/`), the libraries built into it (`ffmpeg-libraries/`),
+JavaCPP, JavaCV and the Presets, Kotlin, kotlinx.coroutines, ZXing, the
+Apache License 2.0, Skia and the libraries built into it
+(`skia-libraries/`), the GCC and mingw-w64 runtimes, and the WFSS bundle's
+(`WFSS-MIT.txt`, `WFSS-THIRD-PARTY.txt`, copies of `wfss/LICENSE` and
+`wfss/THIRD_PARTY_NOTICES.md`).
 
 Keeping this file true: a new dependency in `build.gradle.kts` or in
-`native/wfss-host/Cargo.toml` goes into the first table, and, if its
-licence is a new one, its text into `src/main/resources/licenses/`. A new
+`native/wfss-host/Cargo.toml` goes into the first table and into
+`licenses/README.txt`; its licence text, copied from its repository at a
+commit, into `src/main/resources/licenses/`, with its line in
+`scripts/licence-copies.lock` and in `files.txt`; the build then asks for
+its line in `licence-inventory.lock` (`-PwriteLicenceInventory=true`). A new
 publication of the WFSS bundle replaces `wfss/`, `wfss.sha256` and the two
 `WFSS-*.txt` copies together.

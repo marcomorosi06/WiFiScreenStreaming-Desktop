@@ -1,0 +1,382 @@
+name: Release packages
+
+# For every v* tag:
+#   0. checks: the tag names the program's version (build.gradle.kts appVersion
+#      and version, AppInfo.VERSION, a "## <version>" section in CHANGELOG.md);
+#      the WFSS bundle is the published one (wfss.sha256); every licence text
+#      is pinned and still the upstream one (scripts/check-licence-copies.py
+#      --online); the Gradle wrapper is Gradle's; the pinned files are there.
+#      If any fails, nothing else runs;
+#   1. packages: every package is built TWICE, by two independent jobs on fresh
+#      machines, from different folders, with another time zone, umask and
+#      locale: .deb and .rpm on Linux, .msi on Windows, .dmg on macOS. Gradle
+#      checks every download strictly (scripts/gradle-verification-metadata.xml),
+#      and the licence inventory is checked (checkLicenceInventory);
+#   2. reproducible: the two builds of each system must agree, byte for byte:
+#        Linux    the .deb and the .rpm themselves;
+#        Windows  every file the .msi installs (unpacked with msiexec /a) and
+#                 the program folder; the .msi container itself holds a fresh
+#                 product code and dates by design of Windows Installer;
+#        macOS    every file of the .app inside the .dmg, and the program
+#                 folder; the .dmg container holds a fresh volume id and dates;
+#      otherwise a diffoscope report, and no draft;
+#   sources: meanwhile, the complete Corresponding Source (FFmpeg's included,
+#      LGPL-3.0: scripts/package-sources.sh);
+#   3. draft: only then the packages of the first build, the source archive and
+#      SHA256SUMS go into a draft release of the tag. Publish it by hand after
+#      reading it.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing v* tag to build and check"
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  NAME: wifi-screen-streaming-desktop
+  # The Rust toolchain that builds libwfss_host (the WFSS bundle needs 1.97 or later).
+  RUST_VERSION: "1.97.0"
+  # The JetBrains Runtime 21 bundled into the Linux packages (only it draws on
+  # Wayland): the .tar.gz of JetBrains' release for linux-x64 and its SHA-256,
+  # from https://github.com/JetBrains/JetBrainsRuntime/releases. Both must be
+  # set before the first release: the Linux jobs stop while they are not.
+  JBR_URL: "https://cache-redirector.jetbrains.com/intellij-jbr/jbrsdk-21.0.9-linux-x64-b1038.91.tar.gz"
+  JBR_SHA256: "6e22a78e4eadb3858e63f8597123d839f4387633202bcf153e772fab4935152b"
+
+jobs:
+  checks:
+    name: Check the tag, the bundle and the licences
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+
+      - name: Check the tag names the program's version
+        run: |
+          app="$(sed -n 's/^val appVersion = "\(.*\)"$/\1/p' build.gradle.kts)"
+          ver="$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts)"
+          info="$(sed -n 's/^ *const val VERSION = "\(.*\)"$/\1/p' src/main/kotlin/ui/AboutPage.kt)"
+          if [ "$TAG" != "v$app" ] || [ "$app" != "$ver" ] || [ "$app" != "$info" ]; then
+            echo "::error::Tag $TAG, appVersion $app, version $ver and AppInfo.VERSION $info must agree (tag v<version>)"
+            exit 1
+          fi
+          if ! grep -q "^## $app\b" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no section \"## $app\""
+            exit 1
+          fi
+
+      - name: Check the WFSS bundle
+        run: sha256sum --strict -c wfss.sha256
+
+      - name: Check the licence texts, online
+        run: python3 -I scripts/check-licence-copies.py --online
+
+      - name: Check the dependency verification file and the licence inventory are there
+        run: |
+          for f in scripts/gradle-verification-metadata.xml licence-inventory.lock scripts/ffmpeg-sources.lock; do
+            if [ ! -f "$f" ]; then
+              echo "::error::$f is missing: make it as docs in BUILDING.md, \"Releasing\", say, read it and commit it"
+              exit 1
+            fi
+          done
+          if grep -q " UNKNOWN$" licence-inventory.lock; then
+            echo "::error::licence-inventory.lock still has UNKNOWN lines"
+            exit 1
+          fi
+
+      - name: Validate the Gradle wrapper
+        uses: gradle/actions/wrapper-validation@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+
+  packages:
+    name: Build ${{ matrix.os }}, ${{ matrix.build }}
+    needs: checks
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, windows, macos]
+        build: [first, second]
+        include:
+          - os: linux
+            runner: ubuntu-24.04
+            tasks: packageReleaseDeb packageReleaseRpm
+          - os: windows
+            runner: windows-2025
+            tasks: packageReleaseMsi
+          - os: macos
+            runner: macos-15
+            tasks: packageReleaseDmg
+          # The second build runs from another folder, time zone, umask and locale.
+          - build: first
+            dir: wfss
+            tz: UTC
+            umask: "0022"
+            lang: C.UTF-8
+          - build: second
+            dir: rebuild/another-folder
+            tz: Pacific/Auckland
+            umask: "0002"
+            lang: en_US.UTF-8
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: ${{ matrix.dir }}
+    env:
+      TZ: ${{ matrix.tz }}
+      LANG: ${{ matrix.lang }}
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+          path: ${{ matrix.dir }}
+
+      - name: JDK 21
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Rust ${{ env.RUST_VERSION }}
+        run: |
+          # Windows: the GNU toolchain, as the rest of the native code (MinGW-w64).
+          toolchain="$RUST_VERSION"
+          if [ "${{ matrix.os }}" = windows ]; then toolchain="$RUST_VERSION-x86_64-pc-windows-gnu"; fi
+          rustup toolchain install "$toolchain" --profile minimal
+          rustup default "$toolchain"
+          rustc --version
+
+      - name: Linux build tools and the JetBrains Runtime
+        if: matrix.os == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake gcc pkg-config libpipewire-0.3-dev libglib2.0-dev libsecret-1-dev rpm fakeroot
+          if [ -z "$JBR_URL" ] || [ -z "$JBR_SHA256" ]; then
+            echo "::error::JBR_URL and JBR_SHA256 are not set in this workflow"
+            exit 1
+          fi
+          curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/jbr.tar.gz -- "$JBR_URL"
+          sha256sum -c <<< "$JBR_SHA256  /tmp/jbr.tar.gz"
+          mkdir -p "$RUNNER_TEMP/jbr"
+          tar -xzf /tmp/jbr.tar.gz -C "$RUNNER_TEMP/jbr" --strip-components=1
+          echo "JBR_HOME=$RUNNER_TEMP/jbr" >> "$GITHUB_ENV"
+          # rpmbuild: dates and build host from SOURCE_DATE_EPOCH, not from now.
+          {
+            echo '%use_source_date_epoch_as_buildtime 1'
+            echo '%clamp_mtime_to_source_epoch 1'
+            echo '%source_date_epoch_from_changelog 0'
+            echo '%_buildhost reproducible'
+          } > "$HOME/.rpmmacros"
+
+      - name: Windows build tools (MSYS2 UCRT64, already on the runner)
+        if: matrix.os == 'windows'
+        run: |
+          /c/msys64/usr/bin/pacman -S --noconfirm --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-make
+          echo "C:\\msys64\\ucrt64\\bin" >> "$GITHUB_PATH"
+
+      - name: Build the program and the packages (dependencies verified strictly)
+        run: |
+          umask ${{ matrix.umask }}
+          # Every date written into the packages is the date of the tagged commit.
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          cp scripts/gradle-verification-metadata.xml gradle/verification-metadata.xml
+          ./gradlew --no-daemon --no-build-cache --no-configuration-cache --dependency-verification=strict \
+            checkLicenceInventory createReleaseDistributable ${{ matrix.tasks }}
+
+      - name: Collect the packages and their manifests
+        run: |
+          out="$GITHUB_WORKSPACE/out"
+          mkdir -p "$out"
+          py="$(command -v python3 || command -v python)"
+          find build/compose/binaries -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.msi' -o -name '*.dmg' \) -exec cp {} "$out/" \;
+          ls -la "$out"
+          test -n "$(ls "$out")"
+          # The program folder, as built.
+          "$py" scripts/tree-manifest.py build/compose/binaries/main-release/app > "$out/manifest-program.txt"
+          # What each installer installs.
+          installed="$RUNNER_TEMP/installed"
+          mkdir -p "$installed"
+          case "${{ matrix.os }}" in
+            linux)
+              mkdir "$installed/deb" "$installed/rpm"
+              dpkg-deb -x "$out"/*.deb "$installed/deb"
+              ( cd "$installed/rpm" && rpm2cpio "$out"/*.rpm | cpio -idm --quiet )
+              ;;
+            windows)
+              msi="$(cygpath -w "$(ls "$out"/*.msi)")"
+              target="$(cygpath -w "$installed")"
+              msiexec //a "$msi" //qn TARGETDIR="$target"
+              # msiexec /a also leaves a copy of the .msi there: not part of what it installs.
+              find "$installed" -maxdepth 1 -name '*.msi' -delete
+              ;;
+            macos)
+              hdiutil attach -readonly -nobrowse -mountpoint "$RUNNER_TEMP/dmg" "$out"/*.dmg
+              cp -R "$RUNNER_TEMP/dmg/"*.app "$installed/"
+              hdiutil detach "$RUNNER_TEMP/dmg"
+              ;;
+          esac
+          "$py" scripts/tree-manifest.py "$installed" > "$out/manifest-installed.txt"
+          sha256sum "$out"/*.* > "$out/sha256.txt" || shasum -a 256 "$out"/*.* > "$out/sha256.txt"
+          wc -l "$out"/manifest-*.txt
+
+      - name: Keep the packages
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: out-${{ matrix.os }}-${{ matrix.build }}
+          path: out/
+          if-no-files-found: error
+
+  reproducible:
+    name: Compare the two ${{ matrix.os }} builds
+    needs: packages
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, windows, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Fetch both builds
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: out-${{ matrix.os }}-*
+          path: builds
+
+      - name: Compare
+        run: |
+          a=builds/out-${{ matrix.os }}-first
+          b=builds/out-${{ matrix.os }}-second
+          bad=0
+          for m in manifest-program.txt manifest-installed.txt; do
+            if cmp -s "$a/$m" "$b/$m"; then
+              echo "same: $m ($(wc -l < "$a/$m") files)"
+            else
+              echo "::error::${{ matrix.os }}: $m differs between the two builds"
+              diff "$a/$m" "$b/$m" | head -n 50 || true
+              bad=1
+            fi
+          done
+          if [ "${{ matrix.os }}" = linux ]; then
+            for f in "$a"/*.deb "$a"/*.rpm; do
+              n=$(basename "$f")
+              if cmp -s "$f" "$b/$n"; then echo "same: $n"; else echo "::error::$n differs between the two builds"; bad=1; fi
+            done
+          fi
+          {
+            echo "### ${{ matrix.os }}: the two builds $( [ $bad = 0 ] && echo agree || echo DIFFER )"
+            echo
+            echo '```'
+            cat "$a/sha256.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $bad
+
+      - name: Explain the difference
+        if: failure()
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends diffoscope-minimal
+          a=builds/out-${{ matrix.os }}-first
+          b=builds/out-${{ matrix.os }}-second
+          for f in "$a"/*.deb "$a"/*.rpm "$a"/*.msi "$a"/*.dmg; do
+            [ -f "$f" ] || continue
+            diffoscope --text "diffoscope-$(basename "$f").txt" "$f" "$b/$(basename "$f")" || true
+          done
+          head -c 60000 diffoscope-*.txt >> "$GITHUB_STEP_SUMMARY" 2> /dev/null || true
+
+      - name: Upload the diffoscope reports
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: diffoscope-${{ matrix.os }}
+          path: diffoscope-*.txt
+          if-no-files-found: ignore
+
+  sources:
+    name: Pack the Corresponding Source
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Pack the source
+        run: bash scripts/package-sources.sh "$NAME-${TAG#v}-source.tar.xz"
+
+      - name: Keep the source
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: source
+          path: ${{ env.NAME }}-*-source.tar.xz
+          if-no-files-found: error
+
+  draft:
+    name: Draft the release
+    needs: [reproducible, sources]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the first builds and the source
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{out-*-first,source}"
+          path: fetched
+
+      - name: Checksums and the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          mkdir draft
+          find fetched -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.msi' -o -name '*.dmg' -o -name '*-source.tar.xz' \) -exec cp {} draft/ \;
+          cd draft
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          {
+            echo "WiFi Screen Streaming ${TAG#v} for the desktop. What changed: CHANGELOG.md, section ${TAG#v}."
+            echo
+            echo "Reproducible: in [this run]($RUN_URL) every package was built twice, independently, and the two builds agree:"
+            echo "the .deb and the .rpm byte for byte; for the .msi and the .dmg, every file they install"
+            echo "(their containers hold a fresh product code or volume id and dates, by design)."
+            echo
+            echo "Check a download with \`sha256sum -c SHA256SUMS --ignore-missing\`."
+            echo "\`$NAME-${TAG#v}-source.tar.xz\` is the complete source of these packages, FFmpeg's included: keep it in the release."
+            echo
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } > ../notes.md
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::A release of $TAG exists already: delete it (or its draft) to make a new one"
+            exit 1
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "${TAG#v}" --notes-file ../notes.md -- *

@@ -154,7 +154,7 @@ The build takes its libraries only from Maven Central and Google's Maven (for Go
 
 From then on Gradle refuses any library whose checksum differs from `gradle/verification-metadata.xml`. Regenerate it only when you change a version on purpose, and read the diff.
 
-The licences of the libraries the program ships with are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The licences of the libraries the program ships with are summarised in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); the complete list, with every licence text, is [`src/main/resources/licenses/README.txt`](src/main/resources/licenses/README.txt), also readable in the program (Settings > About). The packages are a combined work with FFmpeg, under the LGPL-3.0 or later: each release carries their complete source (`*-source.tar.xz`) and `SHA256SUMS`. How releases are built and checked: [BUILDING.md](BUILDING.md), "Releasing". Security reports: [SECURITY.md](SECURITY.md).
 
 ---
 

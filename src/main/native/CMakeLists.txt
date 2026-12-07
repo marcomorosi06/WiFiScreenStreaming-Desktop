@@ -65,13 +65,18 @@ function(wfss_harden target)
     endforeach()
     target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:C,OBJC>:${flags}>")
 
+    # Reproducible: the folders of the sources and of the build are written as
+    # /src and /build in the libraries, the same from any folder.
+    target_compile_options(${target} PRIVATE
+        "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=/src" "-ffile-prefix-map=${CMAKE_BINARY_DIR}=/build")
+
     if(NOT WIN32)
         # Fortified libc calls (needs the -O2 above). MinGW would need libssp for it.
         target_compile_options(${target} PRIVATE -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2)
     endif()
 
     if(WIN32)
-        foreach(optional -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va)
+        foreach(optional -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va -Wl,--no-insert-timestamp)
             string(MAKE_C_IDENTIFIER "WFSS_LD${optional}" have)
             check_linker_flag(C ${optional} ${have})
             if(${have})

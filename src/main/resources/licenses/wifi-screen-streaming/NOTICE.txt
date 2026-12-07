@@ -1,0 +1,53 @@
+WiFi Screen Streaming (Desktop)
+Copyright (c) 2025-2026 Marco Morosi
+
+LICENCE
+
+The source code of WiFi Screen Streaming is licensed under the European
+Union Public Licence, version 1.2 (EUPL-1.2): wifi-screen-streaming/LICENSE.txt.
+
+The program as distributed (its packages: .msi, .deb, .rpm, .dmg) is a
+combined work. It loads FFmpeg, as built by the JavaCPP Presets, as shared
+libraries at run time:
+
+  - in the default build, FFmpeg is under the GNU Lesser General Public
+    License, version 3 or later (it is configured with --enable-version3,
+    which some of its libraries need): ffmpeg/COPYING.LGPLv3, which adds its
+    permissions to ffmpeg/COPYING.GPLv3. The rest of the program stays under
+    the EUPL-1.2;
+  - in a build made with -Pgpl=true, FFmpeg also contains x264 and x265 and
+    is under the GNU General Public License, version 3 or later
+    (ffmpeg/COPYING.GPLv3). That build as a whole is then distributed under
+    the GPL-3.0, as Article 5 of the EUPL-1.2 allows (the GPL-3.0 is one of
+    the compatible licences of its Appendix). Official releases are the
+    default build.
+
+Every other component keeps its own licence: README.txt in this folder
+lists them all, with their versions and the files of their licence texts.
+
+NO WARRANTY
+
+The program is provided "as is", without any warranty, to the extent
+permitted by law (EUPL-1.2, Articles 7 and 8).
+
+CORRESPONDING SOURCE
+
+The source code of the program is at
+https://github.com/marcomorosi06/WiFiScreenStreaming-Desktop.
+Every release on that page also carries <name>-<version>-source.tar.xz:
+the program at the tag of the release, with the complete source of the
+FFmpeg it loads (FFmpeg and every library built into it, at the versions in
+README.txt, and the JavaCPP Presets scripts that build them), each checked
+against its SHA-256. It stays next to the packages for as long as they are
+offered.
+
+The FFmpeg libraries can be replaced: they are separate files inside the
+jar org.bytedeco:ffmpeg-<platform> in the program's folder, loaded at run
+time; another build of FFmpeg 8.1.2 from the JavaCPP Presets 1.5.14 can
+take their place.
+
+NETWORK
+
+FFmpeg is used only for capture on this computer and for codecs: the
+program never opens any of its network protocols. The program talks only
+on the local network, with WFSS (see README.md of the source).
