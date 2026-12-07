@@ -69,6 +69,8 @@ The first public release. Version numbers are plain numbers from now on
   `scripts/write-gradle-verification.sh` on each system) and is copied into
   `gradle/` only for the release build, with `--dependency-verification=strict`:
   an IDE no longer meets it, and nothing is trusted by name.
+- `core/WfssPlayout.kt`: the playout queue reads its ends with `first`/`last`
+  (no nullable calls; the same file as on Android).
 - SECURITY.md: how to report a vulnerability, and what the program can and
   cannot reach.
 - `version` is 1.0.0, as `appVersion` and `AppInfo.VERSION`.
