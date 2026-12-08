@@ -64,8 +64,47 @@ import androidx.compose.ui.unit.dp
  * directions (this PC may watch the other device and the other device may
  * watch this PC, each with its own chain, section 11.1). For each: the
  * pair code, which both devices show, the name given here, what it may do
- * here (screen: never, ask, always; control: never, ask), and remove.
+ * here (screen: never, ask, always; control: never, ask, without
+ * confirmation, with the longest a grant lasts), and remove.
+ *
+ * Every choice that allows more goes through the words of section 40.3 of
+ * the specification first, and none is offered during a grant of control
+ * (section 32.3): only lowering passes then.
  */
+
+/** Control without confirmation is offered where no window of the system asks at every grant (section 38): not on Linux. */
+val unattendedOffered: Boolean get() = !LinuxDesktop.isLinux
+
+private val LIMIT_WORDS = listOf("30 minutes", "one hour", "four hours", "eight hours", "no limit")
+private val LIMIT_CHIPS = listOf("30 min", "1 hour", "4 hours", "8 hours", "No limit")
+
+/** The limit of byte 790 in words (section 40.3, <limit>). */
+fun limitWords(limit: Int): String = LIMIT_WORDS[limit.coerceIn(0, 4)]
+
+/** Section 40.3: the screen that turns on the switch of the device. */
+const val UNATTENDED_SWITCH_TEXT =
+    "The paired devices you choose will be able to control this computer without asking you: nobody needs to be here. " +
+        "Whoever has one of those devices, or a copy of its keys, can do everything you can do on this computer, also while you are away, " +
+        "and what it does can remain even after you have stopped it (files, keys, settings). " +
+        "You will always see the indicator of the app; Stop and revoke stops it."
+
+/** Section 40.3: the screen that sets the control permission of a pair to without confirmation. */
+fun unattendedPairText(name: String, limit: Int, whileUsed: Boolean): String =
+    "$name will be able to control this computer without asking you, " +
+        (if (limit >= 4) "with no limit of time" else "for at most ${limitWords(limit)} each time") +
+        ", as long as that device and its keys are in the right hands" +
+        (if (whileUsed) ", even while someone is using this computer" else "") +
+        ". Whoever uses it can do everything you can do on this computer, and what it does can remain even after you have stopped it " +
+        "(files, keys, settings). You will always see the indicator of the app; Stop and revoke stops it and sets the permission to never."
+
+/** Section 40.3: the screen that sets the limit of a grant above 30 minutes, or none. */
+fun limitText(name: String, limit: Int): String =
+    if (limit >= 4) {
+        "Once you or the device you allow have said yes, $name will be able to control this computer with no limit of time; " +
+            "it stops when the device leaves, after 10 minutes without commands, at the lock of the screen or with Stop and revoke."
+    } else {
+        "Once you or the device you allow have said yes, $name will be able to control this computer for ${limitWords(limit)} before it has to ask again."
+    }
 
 @Composable
 fun DevicesPage(state: AppState) {
@@ -106,7 +145,11 @@ fun pairSummary(p: WfssPair): String = when {
     p.suspect || p.blockedAsSharer || p.blockedAsWatcher -> "ALARM: pair again"
     p.guest -> "guest, one session"
     else -> "code ${p.code}  -  screen: " + listOf("never", "asks", "always")[p.screen.coerceIn(0, 2)] +
-        ", control: " + if (p.control == 1) "asks" else "never"
+        ", control: " + when (p.control) {
+            1 -> "asks"
+            2 -> "without confirmation"
+            else -> "never"
+        } + if (p.control >= 1 && p.limit > 0) " (${limitWords(p.limit)})" else ""
 }
 
 /** One pair: its code, its name, what it may do on this PC, remove. */
@@ -141,14 +184,7 @@ fun PairDetail(state: AppState, p: WfssPair) {
                 Button(onClick = { askAlways = false; state.setPermission(p, 2, p.control) }) { Text("Always") }
             }
         }
-        Choice(
-            "Control this PC",
-            "Never \"always\": every grant needs a yes here with the code shown on that device, and lasts at most 30 minutes.",
-            listOf(0 to "Never", 1 to "Ask every time"),
-            p.control,
-            enabled = state.options.input || p.control == 1
-        ) { v -> state.setPermission(p, p.screen, v) }
-        if (!state.options.input) Hint("Control is off on this PC (Settings, Access).")
+        ControlChoices(state, p)
         state.paused[p.id]?.let { until ->
             val left = ((until - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
             Warning("The requests of ${p.name} are paused for $left s more, after a no.")
@@ -157,6 +193,98 @@ fun PairDetail(state: AppState, p: WfssPair) {
     }
     Spacer(Modifier.height(6.dp))
     DeviceActions(p, onRename = if (p.guest) null else { n -> state.rename(p, n) }, onForget = { state.remove(p) })
+}
+
+/**
+ * What a pair may do with the mouse and the keyboard of this PC: never, ask
+ * every time, or without confirmation (section 28.1); the longest a grant
+ * lasts (section 32.1); and, without confirmation, whether it holds also
+ * while someone uses this PC. Raising anything shows the words of section
+ * 40.3 first; during a grant only lowering passes.
+ */
+@Composable
+private fun ControlChoices(state: AppState, p: WfssPair) {
+    val name = p.name.ifEmpty { "This device" }
+    val locked = state.controlled
+    val switchOn = state.unattendedToWrite
+    val levels = buildList {
+        add(0 to "Never")
+        add(1 to "Ask every time")
+        if (unattendedOffered && (switchOn || p.control == 2)) add(2 to "Without confirmation")
+    }
+    Choice(
+        "Control this PC",
+        when (p.control) {
+            2 -> "No question and no code: the grant starts as soon as $name asks" +
+                (if (p.whileUsed) ", even while someone uses this PC." else ", unless someone used this PC in the last 5 minutes (then it asks).")
+            1 -> "Every grant needs a yes here with the code shown on that device."
+            else -> "$name cannot control this PC."
+        },
+        levels,
+        p.control,
+        enabled = state.options.input || p.control >= 1
+    ) { v ->
+        when {
+            v < p.control -> state.setPermission(p, p.screen, v, if (v == 0) 0 else p.limit, false)
+            locked -> Unit
+            v == 2 -> state.consent = Consent(
+                title = "Control without confirmation",
+                lines = listOf(unattendedPairText(name, p.limit, false)),
+                yes = "Allow",
+                acknowledge = "I understand that whoever uses $name, or a copy of its keys, can use this computer with nobody here.",
+                waitSeconds = 5
+            ) { state.setPermission(p, p.screen, 2, p.limit, false) }
+            else -> state.setPermission(p, p.screen, v, p.limit, false)
+        }
+    }
+    if (!state.options.input) Hint("Control is off on this PC (Settings, Access).")
+    if (unattendedOffered && !switchOn && p.control != 2) {
+        Hint("Without confirmation: allow it first on this PC (Settings, Access).")
+    }
+    if (p.control == 2 && !state.unattendedInForce) {
+        Warning("Control without confirmation is off on this PC (Settings, Access): $name is asked, with the code, as with Ask every time.")
+    }
+    if (p.control >= 1) {
+        Choice(
+            "Longest grant",
+            "After this, a new request is needed. The lock of the screen, 10 minutes without commands and Stop and revoke end a grant anyway.",
+            LIMIT_CHIPS.indices.map { it to LIMIT_CHIPS[it] },
+            p.limit.coerceIn(0, 4)
+        ) { v ->
+            when {
+                v <= p.limit -> state.setPermission(p, p.screen, p.control, v, p.whileUsed)
+                locked -> Unit
+                else -> state.consent = Consent(
+                    title = if (v >= 4) "No limit of time" else "A longer grant",
+                    lines = listOf(limitText(name, v)),
+                    yes = "Allow",
+                    acknowledge = null,
+                    waitSeconds = 2
+                ) { state.setPermission(p, p.screen, p.control, v, p.whileUsed) }
+            }
+        }
+    }
+    if (p.control == 2) {
+        SwitchSetting(
+            "Also while someone uses this PC",
+            "Off: if this PC had a key press, a click or a touch in the last 5 minutes, $name is asked as with Ask every time, so a person here decides.",
+            p.whileUsed,
+            enabled = p.whileUsed || !locked
+        ) { on ->
+            if (!on) {
+                state.setPermission(p, p.screen, 2, p.limit, false)
+            } else if (!locked) {
+                state.consent = Consent(
+                    title = "Also while someone uses this PC",
+                    lines = listOf(unattendedPairText(name, p.limit, true)),
+                    yes = "Allow",
+                    acknowledge = "I understand that $name will be able to take control without asking whoever is using this computer.",
+                    waitSeconds = 5
+                ) { state.setPermission(p, p.screen, 2, p.limit, true) }
+            }
+        }
+    }
+    if (locked) Hint("While this PC is controlled only lowering passes (section 32.3 of the specification).")
 }
 
 /**

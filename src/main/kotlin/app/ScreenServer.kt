@@ -219,7 +219,10 @@ class ScreenServer(
     @Volatile
     private var lockWatching = false
 
-    /** Tells the host when the screen locks and unlocks, every half second, while sharing. */
+    /**
+     * Tells the host when the screen locks and unlocks, and whether this
+     * computer is in use, every half second, while sharing.
+     */
     private fun watchLock() {
         if (lockWatching) return
         lockWatching = true
@@ -232,6 +235,9 @@ class ScreenServer(
                     if (now == 1 && last == 0) onEvent("the screen locked: any grant of control ended")
                     last = now
                 }
+                // Section 28.1: whether a person uses this computer, for a
+                // request without confirmation (unknown: in use).
+                host.inUse(LocalUse.idleMs())
                 try {
                     Thread.sleep(500)
                 } catch (e: InterruptedException) {

@@ -80,10 +80,53 @@ object NativeInput {
     @JvmStatic
     private external fun nativeScreenLocked(): Int
 
+    @JvmStatic
+    private external fun nativeIdleMs(): Long
+
     fun type(text: String): Boolean = ready && runCatching { nativeType(text) }.getOrDefault(false)
 
     /** Windows: the input desktop is not the default one; macOS: the session is locked. 1, 0, or -1 when not known. */
     fun screenLocked(): Int = if (ready) runCatching { nativeScreenLocked() }.getOrDefault(-1) else -1
+
+    /** Milliseconds since the last input of this computer, injected or not; null when not known. */
+    fun idleMs(): Long? = if (ready) runCatching { nativeIdleMs() }.getOrDefault(-1L).takeIf { it >= 0 } else null
+}
+
+/**
+ * Whether a person is using this computer (section 28.1 of the
+ * specification): the milliseconds since its last physical input, not
+ * counting the input this program injected for a grant of control. The
+ * system tells only the last input of any kind, so an input that comes
+ * within INJECTION_MARGIN_MS of an injection is taken as the injection's;
+ * what a person does in that margin, during a grant, is not seen. Before
+ * the first reading, and where the system cannot tell (Linux), it is not
+ * known, and the host then counts the computer as in use.
+ */
+object LocalUse {
+    private const val INJECTION_MARGIN_MS = 1500L
+
+    @Volatile
+    private var lastInjected = 0L
+
+    private var lastPhysical: Long? = null
+
+    /** Called for every input injected. */
+    fun injected() {
+        lastInjected = System.currentTimeMillis()
+    }
+
+    /** Milliseconds since the last physical input, or null when not known. */
+    @Synchronized
+    fun idleMs(): Long? {
+        val idle = NativeInput.idleMs() ?: return null
+        val now = System.currentTimeMillis()
+        val last = now - idle
+        if (last > lastInjected + INJECTION_MARGIN_MS) {
+            lastPhysical = maxOf(lastPhysical ?: last, last)
+        }
+        val physical = lastPhysical ?: return null
+        return (now - physical).coerceAtLeast(0L)
+    }
 }
 
 /**
@@ -320,6 +363,7 @@ class InputInjector(
 
     fun apply(input: WfssInject) {
         if (!alive) return
+        LocalUse.injected()
         synchronized(lock) {
             lastEvent = System.currentTimeMillis()
             when (input) {
@@ -363,6 +407,7 @@ class InputInjector(
     }
 
     fun releaseEverything() {
+        LocalUse.injected()
         val keys: List<Int>
         val buttons: List<Int>
         synchronized(lock) {

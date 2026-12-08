@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.BugReport
@@ -42,6 +43,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -282,6 +284,108 @@ private fun NetworkSettings(state: AppState, enabled: Boolean) {
         SwitchSetting("DSCP marks", "Mark the packets for the queues of the network: sound and control first.", o.dscp, enabled) { state.update(o.copy(dscp = it)) }
         Hint("Ports: TCP 14114 (control), UDP 14114 (pairing and probes, WFAS v3), UDP 14115 (picture and sound).")
     }
+    FirewallSettings()
+}
+
+/**
+ * The firewall of this computer (platform/FirewallHelper): on Windows the
+ * two rules of WFSS after a button and the prompt of Windows; on Linux the
+ * commands to type, nothing run; on macOS where to allow the program.
+ */
+@Composable
+private fun FirewallSettings() {
+    Group("Firewall") {
+        Hint(
+            "If this computer and the other device do not find each other (pairing with a code or a PIN, or watching), " +
+                "a firewall may be dropping the ports of WFSS: TCP 14114, UDP 14114 and UDP 14115."
+        )
+        when {
+            FirewallHelper.isWindows -> WindowsFirewall()
+            FirewallHelper.isLinux -> LinuxFirewall()
+            FirewallHelper.isMac -> Hint(
+                "macOS: in System Settings > Privacy & Security > Local Network, WiFi Screen Streaming must be on " +
+                    "(without it the program cannot reach the local network). If the firewall is on (System Settings > Network > Firewall), " +
+                    "Options must let WiFi Screen Streaming receive incoming connections. Nothing can be set from here."
+            )
+        }
+    }
+}
+
+@Composable
+private fun WindowsFirewall() {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<String?>(null) }
+    var asking by remember { mutableStateOf(false) }
+    Hint(
+        "Adds two inbound rules of Windows, WFSS-in-udp (14114, 14115) and WFSS-in-tcp (14114), for private and domain " +
+            "networks only. Windows asks for your permission first. If Windows calls your Wi-Fi a public network, " +
+            "make it private in the settings of Windows (Network & Internet), or the rules do not apply to it."
+    )
+    if (asking) {
+        Warning(
+            "This starts PowerShell as administrator, once, with two fixed rules and nothing else: the only programs " +
+                "this program ever starts on your request, besides winget for the virtual screens."
+        )
+    }
+    ButtonGroup {
+        if (asking) {
+            FilledTonalButton(onClick = { asking = false }, shape = groupShape(0, 2)) { Text("Cancel") }
+            Button(
+                onClick = {
+                    asking = false
+                    busy = true
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        val r = FirewallHelper.openPorts()
+                        result = when (r) {
+                            FirewallHelper.Result.Success -> "The rules are in place: the ports of WFSS are open on private networks."
+                            FirewallHelper.Result.Denied -> "Not applied: the permission of Windows was not given."
+                            FirewallHelper.Result.NotSupported -> "Not available on this system."
+                            is FirewallHelper.Result.Failure -> "Not applied: ${r.reason}"
+                        }
+                        busy = false
+                    }
+                },
+                enabled = !busy,
+                shape = groupShape(1, 2)
+            ) { Text("Allow") }
+        } else {
+            Button(onClick = { asking = true }, enabled = !busy, shape = groupShape(0, 2)) {
+                Text(if (busy) "Waiting for Windows..." else "Open the ports of WFSS")
+            }
+            FilledTonalButton(
+                onClick = {
+                    busy = true
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        result = if (FirewallHelper.rulesActive()) "The rules of WFSS are in place." else "The rules of WFSS are not there."
+                        busy = false
+                    }
+                },
+                enabled = !busy,
+                shape = groupShape(1, 2)
+            ) { Text("Check") }
+        }
+    }
+    result?.let { Hint(it) }
+}
+
+@Composable
+private fun LinuxFirewall() {
+    val found = remember { FirewallHelper.linuxFirewalls() }
+    if (found.isEmpty()) {
+        Hint("Neither firewalld nor ufw is installed: if another firewall is active, open those ports in it.")
+        return
+    }
+    Hint("Nothing is run from here: type the command in a terminal (it asks for your password). On Fedora's FedoraWorkstation zone these ports are already open.")
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    for (fw in found) {
+        val command = FirewallHelper.linuxCommand(fw)
+        Overline(if (fw == FirewallHelper.LinuxFirewall.FIREWALLD) "firewalld" else "ufw")
+        Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+            Text(command, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(12.dp))
+        }
+        FilledTonalButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(command)) }) { Text("Copy") }
+    }
 }
 
 /**
@@ -340,6 +444,65 @@ private fun AccessSettings(state: AppState, enabled: Boolean) {
             state.update(o.copy(superBlocked = it))
         }
     }
+    UnattendedSettings(state, enabled)
+}
+
+/**
+ * The switch of control without confirmation (section 28.1 of the
+ * specification): kept in the archive, never in the options file, turned on
+ * only here and only after its words have been read; the devices are then
+ * chosen one by one on the Devices page.
+ */
+@Composable
+private fun UnattendedSettings(state: AppState, enabled: Boolean) {
+    Group("Control without confirmation") {
+        if (!unattendedOffered) {
+            Hint(
+                "Not offered on Linux: the window of the desktop (RemoteDesktop portal) appears at every grant, so a person " +
+                    "here is needed anyway (section 38 of the specification)."
+            )
+            return@Group
+        }
+        val on = state.unattendedToWrite
+        SwitchSetting(
+            "Allow control without confirmation",
+            "For your own devices: a paired device you choose can take control of this PC with nobody here, " +
+                "for example a computer you use to work on this one. Off by default; each device is then chosen on the Devices page.",
+            on,
+            enabled = state.options.input && (on || !state.controlled)
+        ) { next ->
+            if (!next) {
+                state.setUnattended(false)
+            } else if (!state.controlled) {
+                state.consent = Consent(
+                    title = "Control without confirmation",
+                    lines = listOf(UNATTENDED_SWITCH_TEXT, "", "This only allows it: no device can do it until you choose it on the Devices page."),
+                    yes = "Allow",
+                    acknowledge = "I understand that whoever has a device I allow, or a copy of its keys, can use this computer while I am away.",
+                    waitSeconds = 5
+                ) { state.setUnattended(true) }
+            }
+        }
+        if (on && !state.unattendedInForce) Hint("Turning on: in force once it is written to the disk.")
+        if (!state.options.input) Hint("Turn on \"Paired devices may ask for control\" first.")
+        if (on) {
+            val allowed = state.pairs.filter { it.control == 2 && !it.guest }
+            Hint(
+                if (allowed.isEmpty()) "No device is allowed yet (Devices)."
+                else "Allowed: " + allowed.joinToString { it.name.ifEmpty { it.code } } + "."
+            )
+            Hint(
+                "For it to work with nobody here, this PC must not lock its screen or sleep (a lock ends any grant), and the " +
+                    "program must be sharing: see \"Start sharing when the program opens\" below."
+            )
+        }
+        SwitchSetting(
+            "Start sharing when the program opens",
+            "Sharing starts by itself, as with Start on the Share page, with the settings of that page.",
+            state.options.shareAtStart,
+            enabled
+        ) { state.update(state.options.copy(shareAtStart = it)) }
+    }
 }
 
 /** Theme and accent, as WiFi Audio Streaming does them: the accent seeds the whole scheme. */
@@ -365,6 +528,16 @@ private fun WindowSettings(state: AppState) {
             state.update(o.copy(closeToTray = it))
         }
         SwitchSetting("Start in the tray", null, o.startMinimized) { state.update(o.copy(startMinimized = it)) }
+        var atLogin by remember { mutableStateOf(LoginItem.on) }
+        SwitchSetting(
+            "Open when you log in",
+            LoginItem.unavailable ?: "The system opens this program at every login; with \"Start sharing when the program opens\" (Access), sharing is back after a restart.",
+            atLogin,
+            enabled = LoginItem.unavailable == null || atLogin
+        ) { on ->
+            LoginItem.set(on)
+            atLogin = LoginItem.on
+        }
         if (LinuxDesktop.isLinux) {
             Choice(
                 "Title bar",

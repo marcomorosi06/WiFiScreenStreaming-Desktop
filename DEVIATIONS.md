@@ -20,9 +20,14 @@ program also runs on Windows and macOS, with the nearest equivalents:
 | Control through the RemoteDesktop portal, with a window of the system for every grant (31.1, condition 9; 31.3) | the Robot of Java (SendInput): the yes with the three digits typed on this PC is the only consent | the Robot of Java (CGEvent), after the permission of Accessibility that macOS asks once |
 | The lock of the screen known and proved (31.1, condition 4) | read as "the input desktop is not Default" (lock screen, UAC) | read from the session dictionary (`CGSSessionScreenIsLocked`, not on the console) |
 
+| Control without confirmation (28.1): the window of the system still appears | there is none: with control without confirmation nobody is asked at all | there is none: with control without confirmation nobody is asked at all |
+| In use (28.1): the last physical input, not counting what WFSS injected | `GetLastInputInfo`, less the input this program injected: an input within 1.5 s of an injection is taken as the injection's | `CGEventSourceSecondsSinceLastEventType` of the HID system state, with the same rule |
+
 What none of these keystores protects against is in section 39 of the
 specification: a program running as this user can ask the same keystore,
-as this program does.
+as this program does. On Linux the program does not offer control without
+confirmation: the window of the system of every grant would still need a
+person (section 38).
 
 ## 2. The decoder and the encoder are not isolated
 
@@ -170,3 +175,15 @@ instant on the clock of the sharing device):
   holds is counted, what the hardware adds after it is not.
 - Nothing changes on the network: a device that does not do this still
   plays the sound as it arrives.
+
+## 11. Programs started for the firewall (Windows)
+
+Section 0.2 starts no program but the isolated decoder and encoder. On
+Windows, Settings > Network > Firewall starts PowerShell, which starts an
+elevated PowerShell after the prompt of Windows, which runs netsh with two
+fixed rules (WFSS-in-udp: UDP 14114 and 14115; WFSS-in-tcp: TCP 14114;
+private and domain networks); Check runs netsh to read them. Only on a
+button, with fixed text that nothing from the network, a file or the
+person enters; the script travels in the command line (-EncodedCommand),
+never in a file. On Linux and macOS nothing is started: the commands are
+shown to be typed by the person.

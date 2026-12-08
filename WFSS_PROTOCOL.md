@@ -9,7 +9,7 @@ interoperate.
 ## Where it is specified
 
 Everything is in the bundle in [`wfss/`](wfss/), the publication of
-2 December 2026, kept exactly as published:
+7 December 2026, kept exactly as published:
 
 | What | Where |
 | ---- | ----- |
@@ -88,7 +88,14 @@ and only a pairing window with a PIN sends a beacon, for its two minutes.
 Each side gives the pair its own name and shows the code of the pair
 (section 6.5), the same on both devices. On T every pair has a screen
 permission (never, ask every time, always) and a control permission
-(never, ask every time).
+(never, ask every time, without confirmation), with the longest a grant
+lasts (30 minutes, one, four or eight hours, or no limit) and, without
+confirmation, whether it holds also while someone uses this computer
+(section 6.5). Control without confirmation also needs the switch of the
+device (section 6.7) and is offered on Windows and macOS only (section
+28.1; DEVIATIONS.md). The host takes the switch only from its own command,
+never from the settings sent at start, so the options file cannot turn it
+on.
 
 ## What changed from the previous protocol
 

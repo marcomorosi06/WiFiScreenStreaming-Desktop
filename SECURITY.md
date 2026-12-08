@@ -42,6 +42,18 @@ Only the latest release gets fixes.
 
 ## Known limits
 
+- **Control without confirmation** (section 28.1 of the specification) is
+  off by default and needs two choices on the controlled computer, each
+  after its warning. Once a device is allowed, whoever has it, or a copy of
+  the keys of its pair, controls the computer with nobody there, until the
+  alarm of the chain discovers a copy (then the device goes back to "ask").
+  The device that controls is then as sensitive as the computer it
+  controls. A program running as the same user can change the archive like
+  anything else of that user (row "Archive and keystore" of section 39).
+- **In use** (section 28.1) is read from the last input the system reports,
+  less what this program injected: an input of a person within 1.5 s of an
+  injection is taken as the injection's (DEVIATIONS.md).
+
 - FFmpeg 8.1.2 (JavaCPP Presets 1.5.14) is used only to capture this
   computer and for codecs: none of its network protocols is ever opened,
   and it never reads files from the network.

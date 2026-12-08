@@ -54,6 +54,7 @@ import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -326,6 +327,13 @@ private fun Questions(state: AppState) {
         )
         return
     }
+    state.consent?.let { c ->
+        ConsentQuestion(c, onNo = { state.consent = null }, onYes = {
+            state.consent = null
+            c.onYes()
+        })
+        return
+    }
     val asked = state.question
     if (asked != null) {
         val q = asked.q
@@ -552,7 +560,8 @@ internal fun Dialog(content: @Composable () -> Unit) {
 private val CONTROL_WARNING = listOf(
     "For the duration of a grant, the device that controls can do everything you can do on the controlled computer, and what it does can remain after it ends (files, keys, settings).",
     "",
-    "Every grant needs a yes on the controlled device, with a code shown on the device that asks, and ends after 30 minutes at most. Locking the screen or Stop and revoke ends it at once.",
+    "Every grant needs a yes on the controlled device, with a code shown on the device that asks, unless the person there chose control without confirmation for this device. " +
+        "A grant ends after 30 minutes, or after the limit chosen there. Locking the screen or Stop and revoke ends it at once.",
     "",
     "WFSS-control is experimental: no desktop has been proved for it yet (section 38 of the specification)."
 )
@@ -579,6 +588,54 @@ private fun Question(title: String, lines: List<String>, no: String, yes: String
                 ButtonGroup(Modifier.fillMaxWidth().wrapContentWidth(Alignment.End)) {
                     Button(onClick = onNo, shape = groupShape(0, 2)) { Text(no) }
                     FilledTonalButton(onClick = onYes, enabled = ready, shape = groupShape(1, 2)) { Text(yes) }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * A consent of section 40.3: the words, a box to tick when they must be
+ * read, and Allow that waits a few seconds and the tick. Cancel comes first
+ * and filled: the safe answer is the easy one.
+ */
+@Composable
+private fun ConsentQuestion(c: Consent, onNo: () -> Unit, onYes: () -> Unit) {
+    var left by remember(c) { mutableStateOf(c.waitSeconds) }
+    var ticked by remember(c) { mutableStateOf(c.acknowledge == null) }
+    LaunchedEffect(c) {
+        while (left > 0) {
+            delay(1_000)
+            left--
+        }
+    }
+    Scrim {
+        Dialog {
+            Column(Modifier.padding(28.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(c.title, style = MaterialTheme.typography.headlineSmall)
+                for (line in c.lines) {
+                    if (line.isEmpty()) Spacer(Modifier.height(4.dp)) else Text(line, style = MaterialTheme.typography.bodyLarge)
+                }
+                if (c.acknowledge != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { ticked = !ticked }
+                    ) {
+                        Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = ticked, onCheckedChange = { ticked = it })
+                            Spacer(Modifier.width(4.dp))
+                            Text(c.acknowledge, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                ButtonGroup(Modifier.fillMaxWidth().wrapContentWidth(Alignment.End)) {
+                    Button(onClick = onNo, shape = groupShape(0, 2)) { Text("Cancel") }
+                    FilledTonalButton(onClick = onYes, enabled = ticked && left == 0, shape = groupShape(1, 2)) {
+                        Text(if (left > 0) "${c.yes} ($left)" else c.yes)
+                    }
                 }
             }
         }

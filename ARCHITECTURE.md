@@ -23,7 +23,9 @@ what this program does differently from the specification.
    The only programs it starts are the few of the new screens, by full
    path and with checked arguments (section 2, native code), and on
    Windows winget, only when the person asks to install or remove the
-   Virtual Display Driver (winget, not this program, downloads it).
+   Virtual Display Driver (winget, not this program, downloads it), and on
+   Windows netsh and PowerShell, only when the person asks to open the
+   ports of WFSS in the firewall (Settings > Network) or to check them.
 2. **Security.** The protocol is decided in the native host only, never
    in the interface. Nothing is let in by default that the person did not
    choose; every question names who asks and what a yes allows, and takes
@@ -86,7 +88,7 @@ line differs), and so is `native/wfss-host`.
 | `DesktopAudio.kt` | `WfssAudioCapture`, `WfssOpusEncoder` (CBR), `WfssOpusDecoder`, `WfssSpeaker` | loopback capture, Opus, speakers |
 | `AudioEngine.kt` | - | JNI side of the native audio engine: start, read, stop; on Linux also a named source and creating a null sink |
 | `AudioCable.kt` | `WfssAudioCapture` (CableAudioSource), `VirtualCable` | one output device chosen from a list (a virtual cable, usually) instead of the whole output; the native engine on Linux (a sink's monitor) and Windows (WASAPI loopback of that device), ffmpeg on macOS |
-| `InputInjector.kt` | `InputBackend` (RobotBackend, PortalBackend), `ScreenLock` | applies what the host decided (evdev codes, MOUSE_ABS, discrete scroll), releases stuck keys; reads the lock of the screen |
+| `InputInjector.kt` | `InputBackend` (RobotBackend, PortalBackend), `ScreenLock`, `LocalUse` | applies what the host decided (evdev codes, MOUSE_ABS, discrete scroll), releases stuck keys; reads the lock of the screen; `LocalUse` tells the host how long ago a person last used this PC, less what was injected (section 28.1) |
 | `../ui/ScreenMap.kt`, `../ui/ScreenPlacing.kt` | - | the map of the screens on the Share page and in the question of One each: every screen named (connector, device, Main), a legend, drag with a preview of the snap, arrows, Undo; the rules (snap, sides, names, a dropped place held until the desktop agrees) apart, without drawing |
 | `../ui/QrCode.kt` | - | the QR code of a pairing window (ZXing core), drawn in memory |
 | `../ui/ScreenSetup.kt` | - | the screen for the viewers on the Share page: what they see, how many, the screens of this PC off, the map |
@@ -150,10 +152,12 @@ driver as Windows gives it, checked to letters, digits and `\ _ & . -`.
 | File | Responsibility |
 | ---- | -------------- |
 | `Main.kt` | the Linux gate, choice of window / terminal, terminal questions and pairing (`--pair-code`, `--pair-pin`) |
+| `FirewallHelper.kt` | `FirewallHelper` | the ports of WFSS in the firewall (from WiFi Audio Streaming): Windows, two inbound rules through netsh run elevated, only on the button and the prompt of Windows; Linux, the firewall-cmd or ufw commands to copy, nothing run; macOS, where to allow the program |
+| `LoginItem.kt` | `LoginItem` | open at login: a launch agent (macOS) or an XDG autostart entry (Linux) with the path of the installed program; never from the sources |
 | `Options.kt` | every setting, command line, `Config` (the only settings file), `DesktopLinks` (which interfaces to listen on), the neutral default name, `cleanName` |
 | `ScreenServer.kt` | this PC as T: capture, encoder at the values of the host, sound, a window of the system and an injector for every grant of control, the lock watch; in One each the mosaic, and the capabilities sent again when its size changes |
 | `EachScreens.kt` | One each: a virtual screen for every admitted paired device (made one at a time), its cell, its place kept per device, 15 s of grace, guests removed, the question of where it goes (`ScreenAsk`) |
-| `ScreenClient.kt` | this PC as R: the viewer window, decoders, speakers, the input while control is granted |
+| `ScreenClient.kt` | this PC as R: the viewer window, decoders, speakers, the input while control is granted; with "Ask for control at the first click", a gesture in the picture asks again after an expiry, a lock, busy or conditions gone, never after a no |
 | `AppState.kt` | starts the host on the archive; everything the window shows; answers bound to the question they were given for |
 | `AppDebug.kt` | debug switch of the native audio engine (terminal only) |
 
@@ -166,8 +170,8 @@ driver as Windows gives it, checked to letters, digits and `\ _ & . -`.
 | `DesktopUI.kt` | the shell: navigation rail (Share, Watch, Devices, Settings, Quit), the event list, and the questions drawn inside the window (no popups) |
 | `SharePage.kt` | sharing this PC: status, Start/Stop, the viewers (Remove, Stop and revoke), the pairing window (Show a code, Show a PIN) |
 | `WatchPage.kt` | watching another device: the paired devices, pairing by code or by PIN (the devices near by that show one), guests, the comparison of the six digits |
-| `DevicesPage.kt` | the pairs: name, code of the pair, screen and control permissions (with the text of "always"), paused requests, rename and remove |
-| `SettingsPage.kt` | the settings by section, list on the left and rows on the right |
+| `DevicesPage.kt` | the pairs: name, code of the pair, screen and control permissions (with the text of "always"), control without confirmation, the longest grant and "also while someone uses this PC" (each raise behind the words of section 40.3), paused requests, rename and remove |
+| `SettingsPage.kt` | the settings by section, list on the left and rows on the right; the switch of control without confirmation (Access), start sharing when the program opens, open at login (Window) |
 | `Panes.kt` | building blocks (two panes, button groups, list rows, figure tiles, settings rows), Material 3 Expressive at desktop density |
 | `Blob.kt` | the expressive shapes: status shapes that morph and turn, device avatars |
 | `Look.kt` | the live dot, the colours of the red buttons, and the accent picker of WiFi Audio Streaming (hue, lightness, hex, colour of an image, default teal) |
@@ -265,9 +269,11 @@ VideoWindow key/mouse (only while CONTROL_STATE is 1) -> WfssHost.input -> TCP 1
 | settings | `config.properties`, owner-only, no date inside (Windows: `%LOCALAPPDATA%`, never the roaming profile) | until changed or erased | this user |
 | places of the screens of the devices (One each) | `screenPlaces` in the settings: a 12 hex digit hash of the code of a pair and a place, at most 16 | until Forget the places, or erased | this user |
 | the pictures of the other screens of a row (One each, both as T and as R) | the mosaic buffer of T; the decoded picture of R, of which only the own cell is drawn | wiped when let go | every viewer of that sharing receives them, encrypted |
-| the archive of WFSS (pairs: keys, chains, permissions, the names given here; the settings of section 6.7) | `archive` in `$XDG_DATA_HOME/wifi-screen-streaming` (macOS: `~/Library/Application Support/wfss/archive`, Windows: `%LOCALAPPDATA%\wfss\archive`), mode 0600, sealed with K_arch | until a pair is removed or everything is erased | this user |
+| the archive of WFSS (pairs: keys, chains, permissions with the limit of a grant and the use while in use, the names given here; the settings of section 6.7 with the switch of control without confirmation) | `archive` in `$XDG_DATA_HOME/wifi-screen-streaming` (macOS: `~/Library/Application Support/wfss/archive`, Windows: `%LOCALAPPDATA%\wfss\archive`), mode 0600, sealed with K_arch | until a pair is removed or everything is erased | this user |
 | K_arch | the Secret Service (Linux), the login Keychain (macOS), `archive.key` sealed by DPAPI (Windows) | until erased | this user, through the keystore |
 | the lock of the archive | `archive.lock` (empty) | kept | - |
+| open at login (only when turned on) | macOS: `~/Library/LaunchAgents/com.cuscus.wifiscreenstreaming.plist`; Linux: `$XDG_CONFIG_HOME/autostart/wifi-screen-streaming.desktop`: the path of the program and nothing else | until turned off | this user, the system at login |
+| the last physical input (in use, section 28.1) | memory: one instant, read every half second while control may be asked | while the program runs | the host, as "in use" or not |
 | guest pairs | memory of the host | one session | - |
 | screen pictures | native and JVM buffers, frames kept by the host for resending (a fraction of a second) | wiped when let go and at session end | the viewers, encrypted |
 | sound | a few reused buffers | wiped at stream end | the viewers, encrypted |

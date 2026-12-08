@@ -7,6 +7,60 @@ All notable changes to WiFi Screen Streaming (Desktop).
 The first public release. Version numbers are plain numbers from now on
 (MAJOR.MINOR.PATCH); the tag is v<version>.
 
+### The firewall
+
+- Settings > Network > Firewall, from the firewall helper of WiFi Audio
+  Streaming, with the ports of WFSS (TCP 14114, UDP 14114 and 14115). On
+  Windows, after a button and the permission of Windows, two inbound rules
+  through netsh (private and domain networks), and a Check; on Linux the
+  firewalld or ufw command to copy, nothing run; on macOS where to allow
+  the program (Local Network and the firewall). DEVIATIONS.md, section 11.
+
+### Control without confirmation, and the limit of a grant
+
+- The WFSS bundle is the publication of 7 December 2026: section 28.1 of
+  the specification, control without confirmation. For one pair the person
+  on the controlled computer can give up the question and its code: it
+  takes the switch of the device (settings, byte 1, bit 5) and the control
+  permission of the pair at 2, both off by default, both raised only by a
+  gesture there, never during a grant. By default it holds only while the
+  computer has not been used for 5 minutes. Every other condition and end
+  of a grant holds (the lock, the pause after a no, Stop and revoke, the
+  indicator); lowering the pair or the switch ends at once what had no
+  confirmation; an alarm of the keys of the pair sets it back to "ask".
+  Nothing changes on the wire: a device that controls works as before.
+- The longest a grant lasts is now chosen per pair (section 32.1): 30
+  minutes (the default), one, four or eight hours, or no limit. A shorter
+  limit holds at once; a longer one cannot be set during a grant.
+- The pair record of the archive is 792 bytes (bytes 790 and 791) and the
+  rule "one state, one record" covers the permissions; a stored control
+  permission 2 now means without confirmation. Archives written by earlier
+  development builds are not read (the program says so and erases nothing):
+  erase them in Settings > Privacy and pair again.
+- Every permission of a pair (screen, control, limit, use while in use) is
+  raised or lowered by itself: a lowering holds at once, a raise only when
+  it is on the disk; the switch of the device follows the same rule. The
+  fuzzers of the grant and of the writer check it with new properties
+  (G-8 to G-10, W-7 field by field), and the test vectors carry a record
+  without confirmation.
+- Devices: Control this PC: never, ask every time, without confirmation;
+  the longest grant; "Also while someone uses this PC". Each raise shows
+  the words of section 40.3 and, for control without confirmation, waits
+  5 s and a tick that you understand.
+- Settings > Access: "Allow control without confirmation" (Windows and
+  macOS; on Linux the window of the desktop appears at every grant), and
+  "Start sharing when the program opens". Settings > Window: "Open when you
+  log in" (macOS: a launch agent; Linux: an XDG autostart entry; listed in
+  Settings > Privacy).
+- Watch: "Ask for control at the first click": a click, a key or a scroll
+  in the picture asks for control at the start and again after an expiry,
+  a lock, busy or conditions gone, never after a no.
+- The banner and the tray say "controls this computer without
+  confirmation" during such a grant.
+- In use: the last input that the system reports (`GetLastInputInfo` on
+  Windows, the HID system state on macOS), less the input this program
+  injected (DEVIATIONS.md, section 1).
+
 ### Licences, built and checked like the rest
 
 - FFmpeg was described as LGPL-2.1: the JavaCPP Presets build it with

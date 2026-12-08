@@ -120,7 +120,9 @@ private class MainWindow(initial: Options) {
             }
             val scheme = schemeFor(options.accent, dark)
             val who = state.viewers.filter { it.admitted }.joinToString { it.name }.ifEmpty { null }
-            LaunchedEffect(who, state.controlled, scheme) { indicate(who, state.controlled, scheme) }
+            // Section 40.3: a grant without confirmation says so.
+            val unattended = state.viewers.any { it.controlling && it.unattended }
+            LaunchedEffect(who, state.controlled, unattended, scheme) { indicate(who, state.controlled, unattended, scheme) }
             // The Swing parts under Compose take the background of the theme too:
             // otherwise their own default (white) shows as a strip under the title
             // bar while the window is laid out or resized.
@@ -174,7 +176,7 @@ private class MainWindow(initial: Options) {
      * the window stays where the person put it. The tray icon gets a red dot
      * and a notification says who; it goes when the session ends.
      */
-    private fun indicate(who: String?, controlled: Boolean, scheme: androidx.compose.material3.ColorScheme) {
+    private fun indicate(who: String?, controlled: Boolean, unattended: Boolean, scheme: androidx.compose.material3.ColorScheme) {
         val icon = tray
         if (who == null) {
             badge.hide()
@@ -185,11 +187,15 @@ private class MainWindow(initial: Options) {
             shownFor = null
             return
         }
-        badge.show(who, controlled, scheme)
+        badge.show(who, controlled, unattended, scheme)
         if (icon != null) {
             if (plainIcons.isEmpty()) plainIcons = AppIcon.awtImages()
             SessionBadge.badged(plainIcons).firstOrNull { it.getWidth(null) >= 16 }?.let { icon.image = it }
-            icon.toolTip = if (controlled) "$who controls this PC" else "$who is watching this screen"
+            icon.toolTip = when {
+                controlled && unattended -> "$who controls this computer without confirmation"
+                controlled -> "$who controls this PC"
+                else -> "$who is watching this screen"
+            }
             if (shownFor != who) {
                 runCatching { icon.displayMessage("WiFi Screen Streaming", "$who is watching this screen", TrayIcon.MessageType.WARNING) }
             }

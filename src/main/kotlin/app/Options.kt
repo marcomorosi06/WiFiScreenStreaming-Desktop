@@ -110,6 +110,8 @@ data class Options(
     // Receiving.
     val rxAudio: Boolean = true,
     val rxControl: Boolean = false,
+    /** A click, a key or a scroll in the picture asks for control again after an expiry or a lock (ScreenClient). */
+    val rxControlAuto: Boolean = false,
     /** Milliseconds of sound kept ready before the speakers (SOUND_DELAYS in the interface, 20 to 500 here). */
     val rxSoundDelay: Int = SOUND_DELAY_DEFAULT,
 
@@ -118,6 +120,8 @@ data class Options(
     val accent: Long = 0L,
     val closeToTray: Boolean = false,
     val startMinimized: Boolean = false,
+    /** Sharing starts by itself once WFSS is ready, as with Start on the Share page. */
+    val shareAtStart: Boolean = false,
     /** Linux: TITLE_BAR_PROGRAM or TITLE_BAR_SYSTEM; read once, at start. */
     val titleBar: String = TITLE_BAR_PROGRAM,
 
@@ -487,11 +491,13 @@ object Config {
             superBlocked = bool("superBlocked", d.superBlocked),
             rxAudio = bool("rxAudio", d.rxAudio),
             rxControl = bool("rxControl", d.rxControl),
+            rxControlAuto = bool("rxControlAuto", d.rxControlAuto),
             rxSoundDelay = int("rxSoundDelay", d.rxSoundDelay).coerceIn(SOUND_DELAY_MIN, SOUND_DELAY_MAX),
             theme = choice("theme", d.theme, listOf(THEME_LIGHT, THEME_DARK, THEME_SYSTEM)),
             accent = lng("accent", d.accent),
             closeToTray = bool("closeToTray", d.closeToTray),
             startMinimized = bool("startMinimized", d.startMinimized),
+            shareAtStart = bool("shareAtStart", d.shareAtStart),
             titleBar = choice("titleBar", d.titleBar, listOf(TITLE_BAR_PROGRAM, TITLE_BAR_SYSTEM)),
             vddBootTask = bool("vddBootTask", d.vddBootTask)
         )
@@ -512,8 +518,8 @@ object Config {
             "screenMain" to o.screenMain.takeIf { ScreenPlaces.validMain(it) }.orEmpty(),
             "multicast" to o.multicast, "dscp" to o.dscp,
             "superBlocked" to o.superBlocked,
-            "rxAudio" to o.rxAudio, "rxControl" to o.rxControl, "rxSoundDelay" to o.rxSoundDelay,
-            "theme" to o.theme, "accent" to o.accent, "closeToTray" to o.closeToTray, "startMinimized" to o.startMinimized, "titleBar" to o.titleBar,
+            "rxAudio" to o.rxAudio, "rxControl" to o.rxControl, "rxControlAuto" to o.rxControlAuto, "rxSoundDelay" to o.rxSoundDelay,
+            "theme" to o.theme, "accent" to o.accent, "closeToTray" to o.closeToTray, "startMinimized" to o.startMinimized, "shareAtStart" to o.shareAtStart, "titleBar" to o.titleBar,
             "vddBootTask" to o.vddBootTask
         )
         // Properties.store() stamps the file with the current date: the

@@ -91,13 +91,21 @@ class SessionBadge(private val onStop: () -> Unit) {
     // What the pill shows: read by its Compose content.
     private var who by mutableStateOf("")
     private var controlled by mutableStateOf(false)
+    private var unattended by mutableStateOf(false)
     private var scheme by mutableStateOf<ColorScheme?>(null)
     // Folded into a small round button at the top; kept while the session lasts.
     private var small by mutableStateOf(false)
 
-    /** Shows who is watching, and whether they control this PC. Call on the Swing thread. */
-    fun show(who: String, controlled: Boolean, scheme: ColorScheme) {
-        val text = if (controlled) "$who controls this PC" else "$who is watching this screen"
+    /**
+     * Shows who is watching, and whether they control this PC, with or
+     * without confirmation (section 40.3). Call on the Swing thread.
+     */
+    fun show(who: String, controlled: Boolean, unattended: Boolean, scheme: ColorScheme) {
+        val text = when {
+            controlled && unattended -> "$who controls this computer without confirmation"
+            controlled -> "$who controls this PC"
+            else -> "$who is watching this screen"
+        }
         if (LinuxDesktop.isLinux) {
             notification = runCatching {
                 if (WaylandNative.load()) WaylandNative.nativeNotify("WiFi Screen Streaming", text, notification) else 0
@@ -107,6 +115,7 @@ class SessionBadge(private val onStop: () -> Unit) {
         if (GraphicsEnvironment.isHeadless()) return
         this.who = who
         this.controlled = controlled
+        this.unattended = controlled && unattended
         this.scheme = scheme
         val shown = window
         if (shown != null) {
@@ -135,7 +144,7 @@ class SessionBadge(private val onStop: () -> Unit) {
             val colors = scheme ?: return@setContent
             MaterialTheme(colorScheme = colors) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                    BadgePill(who, controlled, small, onStop, onFold = { fold(true) }, onOpen = { fold(false) })
+                    BadgePill(who, controlled, unattended, small, onStop, onFold = { fold(true) }, onOpen = { fold(false) })
                 }
             }
         }
@@ -267,6 +276,7 @@ class SessionBadge(private val onStop: () -> Unit) {
 private fun BadgePill(
     who: String,
     controlled: Boolean,
+    unattended: Boolean,
     small: Boolean,
     onStop: () -> Unit,
     onFold: () -> Unit,
@@ -325,7 +335,11 @@ private fun BadgePill(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        who + if (controlled) " is controlling this PC" else " is watching",
+                        who + when {
+                            unattended -> " controls this PC without confirmation"
+                            controlled -> " is controlling this PC"
+                            else -> " is watching"
+                        },
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,

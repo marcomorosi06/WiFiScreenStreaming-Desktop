@@ -305,6 +305,14 @@ private fun HowToWatch(state: AppState) {
     ) { on ->
         if (on) state.controlWarning = { state.update(state.options.copy(rxControl = true)) } else state.update(o.copy(rxControl = false))
     }
+    SwitchSetting(
+        "Ask for control at the first click",
+        "A click, a key or a scroll in the picture asks for control when it is not yours: at the start, and again after it expired, " +
+            "the screen there was locked or it was busy; never after a no or Stop and revoke. Made for a computer that allows this one " +
+            "without confirmation: then the click is enough. The click itself is not sent.",
+        o.rxControlAuto,
+        enabled = o.rxControl
+    ) { state.update(o.copy(rxControlAuto = it)) }
     Folded("More", "Sound delay: ${o.rxSoundDelay} ms") {
         Choice(
             "Sound delay",

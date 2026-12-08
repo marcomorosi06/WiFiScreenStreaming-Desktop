@@ -60,6 +60,20 @@ class Asked(val q: WfssEvent.Question) {
 /** This PC pairing as a client: what is going on. */
 class ClientPairing(val pin: Boolean, val guest: Boolean, val stage: String, val code: Int? = null, val failed: String? = null)
 
+/**
+ * A consent about to be given (section 40.3 of the specification): its
+ * title and words, what to tick when it must be read, how long Allow waits,
+ * and what happens on Allow. Cancel is the safe, easy answer.
+ */
+class Consent(
+    val title: String,
+    val lines: List<String>,
+    val yes: String,
+    val acknowledge: String?,
+    val waitSeconds: Int,
+    val onYes: () -> Unit
+)
+
 class AppState(initial: Options, private val scope: CoroutineScope) {
 
     var options by mutableStateOf(initial.also { DesktopLinks.listenOn = it.listenOn })
@@ -76,6 +90,16 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
         private set
 
     var pairs by mutableStateOf<List<WfssPair>>(emptyList())
+        private set
+
+    /**
+     * The switch of control without confirmation (section 28.1): in force,
+     * and as it will be written (on, but not yet on the disk, when they
+     * differ). It lives in the archive, never in the options file.
+     */
+    var unattendedInForce by mutableStateOf(false)
+        private set
+    var unattendedToWrite by mutableStateOf(false)
         private set
 
     // Sharing (T).
@@ -133,6 +157,9 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
 
     /** Turning on remote control waits for the warning to be read: this is what happens on Continue. */
     var controlWarning by mutableStateOf<(() -> Unit)?>(null)
+
+    /** A consent of control without confirmation or of a longer grant, while it is shown. */
+    var consent by mutableStateOf<Consent?>(null)
 
     var addresses by mutableStateOf(localAddresses())
         private set
@@ -208,8 +235,16 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
                 sendSettings()
                 refreshLinks()
                 say("WFSS ready: ${DesktopArchive.label} keeps the key of the archive")
+                if (options.shareAtStart && !running) {
+                    say("sharing starts by itself (Settings, Access)")
+                    start()
+                }
             }
             is WfssEvent.Pairs -> pairs = e.pairs
+            is WfssEvent.Switch -> {
+                unattendedInForce = e.inForce
+                unattendedToWrite = e.toWrite
+            }
             is WfssEvent.Window -> {
                 window = PairWindow(e.kind == Wfss.WINDOW_PIN, e.text, e.qr, System.currentTimeMillis())
                 say(if (e.kind == Wfss.WINDOW_PIN) "pairing window open: the PIN is on this screen" else "pairing window open: the code is on this screen")
@@ -277,6 +312,10 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
                         "$name was refused several times: consider setting its ${e.text} permission to never (Devices)"
                     }
                     Wfss.N_WRONG_CODE -> "wrong code: three wrong codes count as a no"
+                    Wfss.N_UNATTENDED_LOWERED -> {
+                        val name = pairs.firstOrNull { it.id == e.value }?.name ?: "a paired device"
+                        "the keys of $name may have been copied: its control without confirmation is off"
+                    }
                     else -> e.text
                 }
             )
@@ -657,8 +696,15 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
         if (remove) host?.remove(pair) else host?.keepPair(pair)
     }
 
-    fun setPermission(pair: WfssPair, screen: Int, control: Int) {
-        host?.permission(pair.id, screen, control)
+    /** The permissions of a pair (section 6.5); the host keeps the state canonical and refuses raises during control. */
+    fun setPermission(pair: WfssPair, screen: Int, control: Int, limit: Int = pair.limit, whileUsed: Boolean = pair.whileUsed) {
+        host?.permission(pair.id, screen, control, limit, whileUsed)
+    }
+
+    /** The switch of control without confirmation (section 28.1): only from the confirmed gesture in Settings. */
+    fun setUnattended(on: Boolean) {
+        host?.unattended(on)
+        say(if (on) "control without confirmation allowed on this computer (in force once written)" else "control without confirmation is off on this computer")
     }
 
     // ------------------------------------------------------------ storage
@@ -674,6 +720,8 @@ class AppState(initial: Options, private val scope: CoroutineScope) {
                 File(dir, "archive").isFile
             ),
             StoredFile(File(dir, "archive.lock").path, "the lock that keeps a second copy of the program from opening the archive", File(dir, "archive.lock").isFile)
+        ) + listOfNotNull(
+            LoginItem.file?.let { StoredFile(it.path, "opens this program at login: its path and nothing else (Settings, Window)", it.isFile) }
         )
     }
 

@@ -59,6 +59,19 @@ class ScreenClient(
     var controlling = false
         private set
 
+    /**
+     * The last state of control this side was told, or -1 before any. With
+     * "Ask for control at the first click", a click, a key or a scroll in the
+     * picture asks again only after these: never asked yet, expired (4), the
+     * lock (5), busy (8), conditions gone (9); never after a no (2), Stop and
+     * revoke (3), a permission lowered (7) or a release of this side (0).
+     */
+    @Volatile
+    private var lastControlState = -1
+
+    @Volatile
+    private var lastAutoAsk = 0L
+
     @Volatile
     private var decoderFaults = 0
 
@@ -161,6 +174,7 @@ class ScreenClient(
     }
 
     fun onControl(e: WfssEvent.Control) {
+        lastControlState = e.state
         val w = window ?: return
         val granted = e.state == 1
         controlling = granted
@@ -220,7 +234,10 @@ class ScreenClient(
 
     private val handler = object : VideoWindow.Handler {
         override fun input(message: InputMessage) {
-            if (!controlling) return
+            if (!controlling) {
+                askAtFirstClick(message)
+                return
+            }
             when (message) {
                 is InputMessage.MoveAbsolute -> host.input(pair, Wfss.INPUT_ABS, message.x, message.y)
                 is InputMessage.MoveRelative -> host.input(pair, Wfss.INPUT_REL, message.dx, message.dy)
@@ -240,6 +257,19 @@ class ScreenClient(
             if (on) host.requestControl(pair) else host.releaseControl(pair)
         }
 
+        /** A gesture of the person in the picture asks for control again (see lastControlState); it is not sent itself. */
+        private fun askAtFirstClick(message: InputMessage) {
+            if (!opt.rxControl || !opt.rxControlAuto || !controlPossible) return
+            val gesture = message is InputMessage.ButtonDown || message is InputMessage.KeyDown || message is InputMessage.Scroll
+            if (!gesture || lastControlState !in AUTO_ASK_AFTER) return
+            val now = System.currentTimeMillis()
+            // The host keeps 2.1 s between requests (section 30.6); asking
+            // again sooner would only be refused there.
+            if (now - lastAutoAsk < AUTO_ASK_GAP_MS) return
+            lastAutoAsk = now
+            host.requestControl(pair)
+        }
+
         override fun mute(on: Boolean) {
             muted = on
         }
@@ -254,6 +284,10 @@ class ScreenClient(
         }
     }
 }
+
+/** The states after which a gesture asks for control again (ScreenClient.lastControlState). */
+private val AUTO_ASK_AFTER = setOf(-1, 4, 5, 8, 9)
+private const val AUTO_ASK_GAP_MS = 2_500L
 
 /** The widest picture this PC asks for when watching (One each sends a row of screens). */
 private const val WIDE = 4096

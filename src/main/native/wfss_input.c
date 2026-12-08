@@ -163,6 +163,43 @@ JNIEXPORT jint JNICALL Java_NativeInput_nativeScreenLocked(JNIEnv *env, jclass t
 
 
 /* ------------------------------------------------------------------------
+ * The last input of this computer (section 28.1 of the specification: the
+ * device is in use while its last physical input is recent), in
+ * milliseconds, or -1 when it cannot be told. The program takes away the
+ * input it injected itself (platform/InputInjector.kt, LocalUse).
+ *  - Windows: GetLastInputInfo, the last input of this session.
+ *  - macOS: the HID system state, the last event of any kind.
+ * --------------------------------------------------------------------- */
+
+#if defined(_WIN32)
+JNIEXPORT jlong JNICALL Java_NativeInput_nativeIdleMs(JNIEnv *env, jclass type) {
+    (void) env;
+    (void) type;
+    LASTINPUTINFO info;
+    info.cbSize = (UINT) sizeof(info);
+    if (!GetLastInputInfo(&info)) return -1;
+    /* Unsigned: right across the wrap of the tick count after 49 days. */
+    DWORD idle = GetTickCount() - info.dwTime;
+    return (jlong) idle;
+}
+#elif defined(__APPLE__)
+JNIEXPORT jlong JNICALL Java_NativeInput_nativeIdleMs(JNIEnv *env, jclass type) {
+    (void) env;
+    (void) type;
+    CFTimeInterval s = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGAnyInputEventType);
+    if (!(s >= 0.0) || s > 1.0e9) return -1;
+    return (jlong) (s * 1000.0);
+}
+#else
+JNIEXPORT jlong JNICALL Java_NativeInput_nativeIdleMs(JNIEnv *env, jclass type) {
+    (void) env;
+    (void) type;
+    return -1;
+}
+#endif
+
+
+/* ------------------------------------------------------------------------
  * Keystore of the system, for the archive key of WFSS (Windows, macOS)
  * --------------------------------------------------------------------- */
 
